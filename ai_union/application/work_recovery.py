@@ -1,10 +1,10 @@
 """Same-attempt recovery and one shared normal/recovery result adoption path."""
 import copy
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 
 from ..adapters import documents
-from ..adapters.core_au_store import CoreAUStore
+from ..adapters.core_au_store import CoreAUStore, encoded
 from ..adapters.work_context_store import WorkContextStore
 from ..adapters.work_execution_store import WorkExecutionStore
 from ..domain import work as rules, work_recovery as ownership
@@ -17,11 +17,17 @@ class WorkExecutionFenced(Rejected):
     """Local authority/fence denial is not a remote refusal or cancellation."""
 
 
-def recovery_projection(service, state, projected, can_manage):
+def recovery_projection(service, cx, state, projected, can_manage):
     work = rules.records(state)["works"][projected["id"]]
     host_live = not (service.stopping or service.app.stopping or service.app.closed)
     for attempt in projected["attempts"]:
         attempt["execution_owner"] = copy.deepcopy(ownership.owner(attempt))
+        if not can_manage:
+            attempt["recovery"] = {"eligible": False, "reason": "仅当前有效治理者可接回原执行"}
+            continue
+        if not host_live or attempt["status"] != "running":
+            attempt["recovery"] = ownership.eligibility(attempt, service.app.instance, host_live=host_live)
+            continue
         active = any(service.active_steps.get((state["id"], s.get("command_id")), 0)
                      for s in work.get("steps", []) if s["attempt_id"] == attempt["id"])
         active = active or (state["id"], work["id"], attempt["id"]) in service.active_recoveries
@@ -33,22 +39,16 @@ def recovery_projection(service, state, projected, can_manage):
                                          for loop in work.get("loops", []))
         result = ownership.eligibility(attempt, service.app.instance, host_live=host_live,
                                        worker_active=active, continuable=continuable)
-        if not can_manage:
-            result = {"eligible": False, "reason": "仅当前有效治理者可接回原执行"}
         if result["eligible"]:
             try:
                 local = copy.deepcopy(state)
                 current_work = rules.records(local)["works"][work["id"]]
                 next(a for a in current_work["attempts"] if a["id"] == attempt["id"])["execution_owner"] = {
                     "instance": service.app.instance, "epoch": attempt["execution_owner"]["epoch"] + 1}
-                directory, _ = service.app.governance.locate(state["id"])
-                with closing(sqlite3.connect((directory / "state.sqlite3").as_uri() + "?mode=ro", uri=True)) as cx:
-                    cx.execute("PRAGMA query_only=ON")
-                    cx.execute("BEGIN")
-                    if ownership.owner(attempt)["instance"] == service.app.instance and not _continuable(service, cx, work, attempt["id"]):
-                        result = ownership.eligibility(attempt, service.app.instance, host_live=host_live)
-                    else:
-                        validate_recovery_inputs(service, cx, local, state["charter"], current_work, attempt["id"])
+                if ownership.owner(attempt)["instance"] == service.app.instance and not _continuable(service, cx, work, attempt["id"]):
+                    result = ownership.eligibility(attempt, service.app.instance, host_live=host_live)
+                else:
+                    validate_recovery_inputs(service, cx, local, state["charter"], current_work, attempt["id"])
             except (Rejected, OSError, sqlite3.Error) as error:
                 result = {"eligible": False, "reason": str(error)}
         attempt["recovery"] = result
@@ -184,14 +184,15 @@ def send_prepared(service, token, directory, intent, request, principal, expecte
             _authorize(service, cx, accounts, token, state, snapshot, step, expected_owner, approval=approval)
             require(step["dispatch_phase"] == "prepared", "原调用可能已经派发；只能查询原请求")
             state = copy.deepcopy(state)
-            charter = state.pop("charter")
+            state.pop("charter")
             step = dispatch.find(state, request, principal)
             step["dispatch_phase"] = "dispatching"
-            dispatch.event(service.store, cx, state, charter, request, principal, "dispatching")
+            cx.execute("UPDATE state SET data=? WHERE id=1", (encoded(state),))
     plan = snapshot["plan"]
     if snapshot["wire_body"] is not None:
         require(hasattr(transport, "chat_body"), "宿主通道不能发送原 wire 快照")
-        return transport.chat_body(snapshot["wire_body"], post_guard=lambda: post_guard(
+        return transport.chat_body(snapshot["wire_body"], wire_json=snapshot.get('wire_json'),
+            request_sha256=step['request_sha256'], post_guard=lambda: post_guard(
             service, token, directory, intent, request, principal, expected_owner, approval=approval))
     # Legacy/custom channels retain their original chat contract. Modeld always
     # uses chat_body, with the exact saved body and a fence around the actual POST.
@@ -212,15 +213,16 @@ def observe(service, directory, intent, request, principal, message, usage, *, a
             WorkExecutionStore.save_observed(cx, step, message, usage, action_authorized=action_authorized)
             return
         state = copy.deepcopy(state)
-        charter = state.pop("charter")
+        state.pop("charter")
         step = dispatch.find(state, request, principal)
         WorkExecutionStore.save_observed(cx, step, message, usage, action_authorized=action_authorized)
-        from .work_inputs import observe as observe_inputs
-        observe_inputs(state, step)
-        step.update(dispatch_phase="observed", adoption_pending=step["status"] in ("reserved", "unknown"),
-                    usage={k: usage[k] for k in ("input_tokens", "output_tokens")
-                           if isinstance(usage, dict) and type(usage.get(k)) is int and usage[k] >= 0})
-        dispatch.event(service.store, cx, state, charter, request, principal, "observed_complete")
+        if step['status'] in ('reserved', 'unknown'):
+            from .work_inputs import observe as observe_inputs
+            observe_inputs(state, step)
+            step.update(dispatch_phase='observed', adoption_pending=True,
+                        usage={key: value for key, value in usage.items()
+                               if key in ('input_tokens', 'output_tokens') and type(value) is int and value >= 0})
+        cx.execute("UPDATE state SET data=? WHERE id=1", (encoded(state),))
 
 
 def adopt_observed(service, token, directory, intent, request, principal, expected_owner, *, approval=None):

@@ -3,6 +3,7 @@
 Pure rules only. No transport, storage, model or host access; the governance
 store remains the single writer of AU facts.
 """
+from collections import Counter
 import hashlib
 import time
 
@@ -636,6 +637,11 @@ def projection(state, instance=None):
         definition = records_value["definitions"][work["definition_id"]]
         mandate = records_value["mandates"][work["mandate_id"]]
         intent = {"intent": intent_projection(work["intent"])} if work.get("intent") else {}
+        steps = [dict(step) for step in work.get("steps") or []]
+        tool_calls = [dict(call) for call in work.get("tool_calls") or []]
+        step_counts = Counter(step["attempt_id"] for step in steps)
+        tool_counts = Counter(call["attempt_id"] for call in tool_calls)
+        execution = {"steps": steps, "max_calls": work["max_calls"]}
         result.append(input_projection(work) | intent | {
             "id": work["id"], "title": work["title"], "goal": work["goal"], "status": work["status"],
             "version": work["version"], "max_calls": work["max_calls"], "materials_root": work["materials_root"],
@@ -648,15 +654,13 @@ def projection(state, instance=None):
             "mandate": {"id": mandate["id"], "version": mandate["version"], "actions": list(mandate["actions"]),
                         "active": mandate["active"]},
             "attempt_ids": list(work["attempt_ids"]), "result_ids": list(work["result_ids"]),
-            "tool_calls": [dict(call) for call in work.get("tool_calls") or []],
+            "tool_calls": tool_calls,
             "attempts": [dict(attempt) | {
                 "host_instance": attempt.get("host_instance"),
                 "stale": attempt["status"] == "running" and owner(attempt)["instance"] not in (None, instance),
-                "steps": sum(1 for step in work.get("steps") or [] if step["attempt_id"] == attempt["id"]),
-                "tool_calls": sum(1 for call in work.get("tool_calls") or [] if call["attempt_id"] == attempt["id"]),
+                "steps": step_counts[attempt["id"]], "tool_calls": tool_counts[attempt["id"]],
             } for attempt in work.get("attempts") or []],
-            "steps": [dict(step) for step in work.get("steps") or []],
-            "budget": budget(work), "usage": usage_total(work), "cost_status": "unknown",
+            "steps": steps, "budget": budget(execution), "usage": usage_total(execution), "cost_status": "unknown",
             "delivered_at": work.get("delivered_at"),
             "delivered_result_id": work.get("delivered_result_id"),
             "results": [{key: value for key, value in item.items() if key != "content"}

@@ -9,12 +9,12 @@ from tests.governance_support import GovernanceCase
 
 
 class GovernanceReleaseTests(GovernanceCase):
-    def install(self, name, schemas):
+    def install(self, name, schemas, **capabilities):
         payload = {"ai_union/__init__.py": b"# isolated compatibility candidate\n"}
         manifest = {"schema_version": 1, "release_id": name, "git_baseline": "0" * 40,
                     "source_state": "controlled", "core_schemas": {"auth": 2, "catalog": 1},
                     "toolchain": {"bun": "1.4.2"},
-                    "files": {key: {"size": len(value), "sha256": release.digest(value)} for key, value in payload.items()}}
+                    "files": {key: {"size": len(value), "sha256": release.digest(value)} for key, value in payload.items()}} | capabilities
         if schemas is not None:
             manifest["core_au_schemas"] = schemas
         path = self.root / (name + ".zip")

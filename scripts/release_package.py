@@ -149,6 +149,11 @@ def pack(root, output, release_id):
                 'source_hashes': source_hashes, 'upstream': json.loads(payload['services/modeld/upstream.lock.json']),
                 'toolchain': {'python_minimum': '3.11', 'node_build_required': '24.19.0', 'bun': '1.4.2'},
                 'files': {p: {'sha256': digest(data), 'size': len(data)} for p, data in sorted(payload.items())}}
+    if source := source_bytes.get('ai_union/adapters/work_execution_store.py'):
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'WORK_EXECUTION_FORMAT'
+                                                    for target in node.targets):
+                manifest['core_work_execution'] = ast.literal_eval(node.value)
     for p in payload:
         member_path(p)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -171,6 +176,9 @@ def validate_manifest(manifest):
     au_schemas = manifest.get('core_au_schemas', [])
     require(isinstance(au_schemas, list) and all(type(value) is int and value >= 1 for value in au_schemas)
             and len(set(au_schemas)) == len(au_schemas), 'Invalid core AU schema declaration')
+    if 'core_work_execution' in manifest:
+        require(isinstance(manifest['core_work_execution'], str)
+                and re.fullmatch(r'[a-z0-9-]+', manifest['core_work_execution']), 'Invalid core work execution format')
     profiles = manifest.get('core_model_profiles', ['modeld_grant', 'openai_compatible'])
     require(isinstance(profiles, list) and profiles
             and all(isinstance(p, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,79}', p) for p in profiles)
@@ -348,6 +356,7 @@ def check_au_schemas(database, manifest, root):
     """Use the same identity/creation validator as runtime before code selection."""
     from ai_union.adapters.au_catalog import resolve_directory
     from ai_union.adapters.core_au_store import CoreAUStore
+    from ai_union.adapters.work_execution_store import WORK_EXECUTION_FORMAT
     with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as cx:
         cx.row_factory = sqlite3.Row
         cx.execute('PRAGMA query_only=ON')
@@ -357,7 +366,7 @@ def check_au_schemas(database, manifest, root):
             require(len(intents) == 1, 'Core AU has no unique original creation intent')
             intent = dict(intents[0])
             directory, _ = resolve_directory(root, dict(entry), creation=intent)
-            state = CoreAUStore().read(directory, entry['id'], creation=intent)['au']
+            state = CoreAUStore().read(directory, entry['id'], creation=intent, verify=True)['au']
             require(state['schema_version'] in manifest.get('core_au_schemas', []),
                     'Candidate does not declare support for the persisted AU schema; keep compatible code and original history')
             works = list(state.get('work_runtime', {}).get('works', {}).values())
@@ -378,12 +387,17 @@ def check_au_schemas(database, manifest, root):
                              or any(step.get('input_refs') or step.get('input_cursor') for step in work.get('steps', []))
                              or any(result.get('input_refs') or result.get('input_cursor') for result in work.get('results', []))
                              for work in works)
+            new_execution = False
             with closing(sqlite3.connect((directory / 'state.sqlite3').as_uri() + '?mode=ro', uri=True)) as au_cx:
                 au_cx.execute('PRAGMA query_only=ON')
                 au_cx.execute('BEGIN')
                 tables = {row[0] for row in au_cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if 'work_input_bodies' in tables:
                     has_inputs = has_inputs or au_cx.execute('SELECT 1 FROM work_input_bodies LIMIT 1').fetchone() is not None
+                if 'governance_events' in tables:
+                    snapshot = au_cx.execute('SELECT snapshot FROM governance_events ORDER BY version DESC LIMIT 1').fetchone()
+                    current = {key: value for key, value in state.items() if key != 'charter'}
+                    new_execution = snapshot is not None and json.loads(snapshot[0])['state'] != current
                 for table in ('work_execution_requests', 'work_model_turns'):
                     if table not in tables:
                         continue
@@ -394,6 +408,9 @@ def check_au_schemas(database, manifest, root):
                             has_inputs = has_inputs or any(message.get('role') == 'user' for message in plan['messages'])
                         else:
                             has_inputs = has_inputs or bool(plan.get('input_refs') or plan.get('input_messages'))
+                            new_execution = new_execution or snapshot.get('wire_json') is not None
+            require(not new_execution or manifest.get('core_work_execution') == WORK_EXECUTION_FORMAT,
+                    'Candidate cannot preserve the persisted work execution format; keep compatible code and original reservations')
             require(not has_inputs or 6 in manifest.get('core_au_schemas', []),
                     'Candidate cannot preserve original work inputs and adoption; keep compatible code and private history')
             models = state.get('model_access', {})

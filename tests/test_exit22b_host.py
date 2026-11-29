@@ -83,7 +83,7 @@ class AcceptanceHostConnectionTests(unittest.TestCase):
 
     def model_posts(self):
         return [row[3] for row in HostModeldDouble.seen
-                if row[0:2] == ("POST", "/v1/requests")]
+                if row[0:2] == ("POST", "/v1/wire-requests")]
 
     def test_request_uses_all_adopted_connection_fields(self):
         connection = copy.deepcopy(CONNECTION)

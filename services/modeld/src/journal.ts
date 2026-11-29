@@ -171,7 +171,7 @@ export class Journal {
       return this.grant(id);
     })();
   }
-  submit(input: InferenceInput): { request: StoredRequest; created: boolean } {
+  submit(input: InferenceInput, wire?: Uint8Array): { request: StoredRequest; created: boolean } {
     requireValue(input && typeof input === 'object' && Object.keys(input).sort().join() ===
       'au_id,connection_id,connection_revision,deadlines,generation,grant_ref,grant_revision,id,messages,model_id,run_id,tools', 'invalid_request_fields');
     for (const field of ['id','au_id','run_id','connection_id','grant_ref'] as const) identifier(input[field]);
@@ -187,18 +187,19 @@ export class Journal {
     for (const key of ['first_event_ms', 'idle_ms'] as const)
       requireValue(Number.isSafeInteger(input.deadlines[key]) && input.deadlines[key] >= 1000 && input.deadlines[key] <= 3600000, 'invalid_deadlines');
     requireValue(input.deadlines.task_ms === null || Number.isSafeInteger(input.deadlines.task_ms) && input.deadlines.task_ms >= 1000 && input.deadlines.task_ms <= 3600000, 'invalid_deadlines');
-    const body = canonical(input);
-    requireValue(Buffer.byteLength(body) <= 8 * 1024 * 1024, 'request_too_large', 413);
+    const body = wire ? new TextDecoder('utf-8', { fatal: true }).decode(wire) : canonical(input);
+    requireValue((wire?.byteLength ?? Buffer.byteLength(body)) <= 8 * 1024 * 1024, 'request_too_large', 413);
+    const requestDigest = createHash('sha256').update(wire ?? body).digest('hex');
     return this.db.transaction(() => {
       this.authorize(input);
       const old = this.db.query('SELECT * FROM requests WHERE id=?').get(input.id) as StoredRequest | null;
       if (old) {
-        requireValue(old.digest === digest(input) && old.au_id === input.au_id, 'request_id_conflict', 409);
+        requireValue(old.digest === requestDigest && old.au_id === input.au_id, 'request_id_conflict', 409);
         return { request: old, created: false };
       }
       this.db.query(`INSERT INTO requests(id,au_id,grant_ref,grant_revision,digest,payload,state,created_at)
         VALUES(?,?,?,?,?,?,'queued',?)`).run(input.id, input.au_id, input.grant_ref, input.grant_revision,
-          digest(input), body, new Date().toISOString());
+          requestDigest, body, new Date().toISOString());
       this.append(input.id, 'queued', {});
       return { request: this.get(input.id, input.au_id), created: true };
     })();

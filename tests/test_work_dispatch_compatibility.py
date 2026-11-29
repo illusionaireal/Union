@@ -16,6 +16,31 @@ from tests import test_governance_release as release_support
 class WorkDispatchCompatibilityTests(dispatch_support.WorkDispatchTests):
     install = release_support.GovernanceReleaseTests.install
 
+    def test_same_schema_candidate_cannot_roll_back_unadopted_execution(self):
+        request = self.arrange()
+        self.interrupt_call(request)
+        before = self.dump()
+        old = {'core_schemas': {'auth': 2, 'catalog': 1}, 'core_au_schemas': list(range(1, 8))}
+        with self.assertRaisesRegex(release.ReleaseError, 'work execution format'):
+            release.check_core_schemas(old, {'console_state': self.root})
+        release.check_core_schemas(old | {'core_work_execution': 'sealed-utf8-v1'}, {'console_state': self.root})
+        self.assertEqual(self.dump(), before)
+
+    def test_same_schema_candidate_cannot_roll_back_a_completed_raw_wire_request(self):
+        from ai_union.work_transport import ModeldWorkTransport
+        from tests.test_work_recovery import RecoveryClient
+        request = self.arrange()
+        client = RecoveryClient()
+        connection = self.state()['model_access']['connections']['connection-a']
+        self.app.work.transport = ModeldWorkTransport(client, self.au_id, connection)
+        self.assertEqual(self.app.work.run_step(self.token, request)['status'], 'succeeded')
+        before = self.dump()
+        old = {'core_schemas': {'auth': 2, 'catalog': 1}, 'core_au_schemas': list(range(1, 8))}
+        with self.assertRaisesRegex(release.ReleaseError, 'work execution format'):
+            release.check_core_schemas(old, {'console_state': self.root})
+        release.check_core_schemas(old | {'core_work_execution': 'sealed-utf8-v1'}, {'console_state': self.root})
+        self.assertEqual(self.dump(), before)
+
     def interrupt_call(self, request):
         def crash(package):
             raise KeyboardInterrupt("controlled loss after committing intent")
@@ -49,7 +74,7 @@ class WorkDispatchCompatibilityTests(dispatch_support.WorkDispatchTests):
 
     def test_interrupted_reservation_blocks_old_selection_and_already_selected_old_run(self):
         self.install("old", [1, 2, 3])
-        self.install("current", [1, 2, 3, 4, 5])
+        self.install("current", [1, 2, 3, 4, 5], core_work_execution='sealed-utf8-v1')
         # Only dependency probes are replaced; actual manifest and database gates run.
         with patch.object(release, "preflight", side_effect=lambda p, c: release.verify_directory(p)):
             release.activate("old", self.release_config, stopped=True)
@@ -149,7 +174,7 @@ class WorkDispatchCompatibilityTests(dispatch_support.WorkDispatchTests):
         with closing(sqlite3.connect(self.database())) as cx, cx:
             cx.execute("DROP TABLE model_attempts")
         with self.assertRaises(CoreError) as failure:
-            CoreAUStore().read(self.directory, self.au_id, creation=self.intent)
+            CoreAUStore().read(self.directory, self.au_id, creation=self.intent, verify=True)
         self.assertEqual(failure.exception.code, "incompatible_state")
 
     def test_package_declares_target_source_support_without_importing_that_source(self):
@@ -207,6 +232,7 @@ class WorkDispatchCompatibilityTests(dispatch_support.WorkDispatchTests):
         with patch.object(governance, "SUPPORTED_SCHEMAS", (2,)):
             manifest = release.pack(Path(__file__).resolve().parents[1], self.root / "dispatch.zip", "dispatch-test")
         self.assertIn(4, manifest["core_au_schemas"])
+        self.assertEqual(manifest['core_work_execution'], 'sealed-utf8-v1')
 
 
 def load_tests(loader, tests, pattern):

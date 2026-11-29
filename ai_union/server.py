@@ -203,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.path == '/api/v1/governance/receipts':
                 return self.send(200, {"receipt": app.governance.receipt(token, query.get('organization_id', [None])[0], query.get('id', [None])[0])})
             if path.path.startswith('/api/v1/aus/'):
-                return self.send(200, app.core_au(token, path.path.removeprefix('/api/v1/aus/')))
+                return self.send(200, app.core_au(token, path.path.removeprefix('/api/v1/aus/'), history=True))
             if path.path == '/api/v1/receipts':
                 return self.send(200, {"receipt": app.core_receipt(token, query.get('id', [None])[0])})
             org_id = query.get("organization_id", [None])[0]
