@@ -1,13 +1,11 @@
 """Durable approval and public Work intent state."""
 import copy
-import hashlib
-import re
 
 from . import work
 from .creation import text, valid_principal
 from .work_inputs import HASH, validate_scope
 from ..engine import identifier
-from ..errors import CoreError, require
+from ..errors import require
 
 SCHEMA = 7
 MODES = ('automatic_text', 'governor_review')
@@ -16,18 +14,6 @@ STATUSES = ('accepted', 'running', 'waiting_unknown', 'awaiting_decision', 'bloc
 KINDS = ('start_work_intent', 'decide_work_intent', 'stop_work_intent')
 CANDIDATE_FIELDS = {'result_id', 'result_seq', 'sha256', 'input_cursor'}
 PUBLIC_FIELDS = ('id', 'status', 'delivery_mode', 'authorized_principal_id', 'attempt_id', 'reason')
-
-START_ID = re.compile(r'intent-([a-f0-9]{24})-[a-f0-9]{32}')
-
-
-def validate_start_id(au_id, request_id):
-    matched = START_ID.fullmatch(request_id)
-    if not matched:
-        raise CoreError('invalid_request', '工作意图请求标识格式无效')
-    scope = hashlib.sha256(au_id.encode('utf-8')).hexdigest()[:24]
-    if matched.group(1) != scope:
-        raise CoreError('not_authorized')
-
 
 def start_data(data):
     return {key: value for key, value in data.items() if key not in ('constraints', 'delivery_mode')}

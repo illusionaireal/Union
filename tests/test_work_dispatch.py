@@ -1,6 +1,7 @@
 """Durable automatic call intent and late facts; all model channels are doubles."""
 import copy
 import json
+import sqlite3
 import unittest
 import uuid
 from unittest.mock import patch
@@ -27,6 +28,41 @@ class CallbackTransport:
 
 
 class WorkDispatchTests(support.CoreWorkTests):
+    def test_work_get_does_not_scan_audit_after_one_hundred_executed_steps(self):
+        created = self.create(support.creation('large-work', resources={'max_calls': 100, 'timeout_seconds': 30}))
+        self.au_id = self.provider.au_id = created['organization_id']
+        self.activate()
+        self.saved()
+        self.adopt_default()
+        self.allow_listing()
+        status, value, _ = self.work(data=support.work_data(max_calls=100))
+        self.assertEqual((status, value['receipt']['status']), (200, 'succeeded'), value)
+        self.prepare_materials()
+        self.start_attempt()
+        self.directory, self.intent = self.app.governance.locate(self.au_id)
+        self.app.work.transport = CallbackTransport(message={'content': '', 'tool_calls': []})
+        for _ in range(100):
+            receipt = self.app.work.run_step(self.token, self.request_value())
+            self.assertEqual(receipt['status'], 'succeeded', receipt)
+        statements = []
+        connect = sqlite3.connect
+
+        def traced(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with patch('sqlite3.connect', side_effect=traced):
+            card = self.works()['works'][0]
+        self.assertEqual(card['budget'], {'max_calls': 100, 'reserved': 0, 'used': 100})
+        self.assertEqual(len(card['steps']), 100)
+        self.assertFalse(any(table in statement for statement in statements
+                             for table in ('governance_commands', 'governance_events', 'work_materials')))
+        self.assertEqual(sum('SELECT data FROM state WHERE id=1' in statement for statement in statements), 1)
+        with self.app.work.store.transaction(self.directory) as cx:
+            self.assertEqual(dict(cx.execute("SELECT kind, COUNT(*) FROM governance_events WHERE kind LIKE 'work_dispatch_%' GROUP BY kind")),
+                             {'work_dispatch_prepared': 100, 'work_dispatch_adopted': 100})
+
     def arrange(self):
         self.work_with_listing()
         self.prepare_materials()

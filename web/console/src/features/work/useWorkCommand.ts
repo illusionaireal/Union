@@ -184,8 +184,23 @@ export function useWorkCommand(
   const requireCurrent = () => {
     if (!current()) throw new WorkScopeLost();
   };
+  const readLive = async <T,>(read: () => Promise<T>): Promise<T> => {
+    requireCurrent();
+    try {
+      return await read();
+    } catch (error) {
+      if (!inputTarget(target) || !(error instanceof TypeError)) throw error;
+      requireCurrent();
+      try {
+        return await read();
+      } catch (retryError) {
+        if (!(retryError instanceof TypeError)) throw retryError;
+        throw new Error('暂时无法读取工作状态；如已有原请求，请查询回执，不要重新提交。');
+      }
+    }
+  };
   const liveSession = async () => {
-    const session = await api.session();
+    const session = await readLive(() => api.session());
     requireCurrent();
     if (
       session.core_protocol !== 'core.au.v1' ||
@@ -195,7 +210,7 @@ export function useWorkCommand(
       throw new WorkScopeLost();
   };
   const liveRead = async () => {
-    const read = await api.coreWork(scope.organizationId);
+    const read = await readLive(() => api.coreWork(scope.organizationId));
     requireCurrent();
     if (
       read.protocol !== 'core.work.v1' ||
@@ -323,10 +338,7 @@ export function useWorkCommand(
       requireCurrent();
       await liveSession();
       const inputSha = inputTarget(target) ? await sha256(String(data.content)) : undefined;
-      const uuid = crypto.randomUUID();
-      const id = target?.kind === 'start_work_intent'
-        ? `intent-${(await sha256(scope.organizationId)).slice(0, 24)}-${uuid.replaceAll('-', '')}`
-        : uuid;
+      const id = crypto.randomUUID();
       requireCurrent();
       const original: Reference = {
         ...scope,

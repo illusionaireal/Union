@@ -8,6 +8,9 @@ import sqlite3
 import threading
 from unittest.mock import patch
 
+from ai_union.adapters import governance_store
+from ai_union.adapters.core_au_store import CoreAUStore
+from ai_union.errors import CoreError
 from tests.governance_support import GovernanceCase
 from tests.test_core_creation import creation
 
@@ -17,6 +20,59 @@ class GovernancePersistenceTests(GovernanceCase):
         super().setUp()
         self.prepare()
         self.activate()
+
+    def assert_invalid_audit(self):
+        with self.assertRaises(CoreError) as failure:
+            CoreAUStore().read(self.database().parent, self.au_id, verify=True)
+        self.assertEqual(failure.exception.code, 'incompatible_state')
+
+    def test_work_get_does_not_replay_governance_history(self):
+        version = self.read()['au']['version']
+        for index in range(100):
+            receipt, _ = self.success('set_goal', {'goal': f'Goal {index}', 'reason': 'Historical changes'},
+                                      version=version)
+            version = receipt['version']
+        statements = []
+        connect = sqlite3.connect
+
+        def traced(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with (patch('sqlite3.connect', side_effect=traced),
+              patch.object(governance_store, 'digest', wraps=governance_store.digest) as digest):
+            status, value, _ = self.request(f'/api/v1/work?organization_id={self.au_id}')
+        self.assertEqual(status, 200, value)
+        self.assertEqual([statement for statement in statements
+                          if any(table in statement for table in ('governance_commands', 'governance_events', 'work_materials'))], [])
+        self.assertEqual(sum('SELECT data FROM state WHERE id=1' in statement for statement in statements), 1)
+        digest.assert_not_called()
+
+    def test_session_skips_an_unresolvable_locator_but_reports_a_damaged_adoption(self):
+        folder = self.app.creation.catalog.intent_for_au(self.au_id)['folder']
+        with self.app.catalog() as cx:
+            cx.execute('UPDATE organizations SET folder=? WHERE id=?', ('organizations/missing', self.au_id))
+        try:
+            status, value, _ = self.request('/api/session')
+            self.assertEqual(status, 200, value)
+            self.assertEqual(value['organizations'], [])
+        finally:
+            with self.app.catalog() as cx:
+                cx.execute('UPDATE organizations SET folder=? WHERE id=?', (folder, self.au_id))
+
+        with closing(sqlite3.connect(self.database())) as cx:
+            adopted_at = cx.execute('SELECT adopted_at FROM creation_adoptions').fetchone()[0]
+            with cx:
+                cx.execute('UPDATE creation_adoptions SET adopted_at=?', ('wrong-adoption-time',))
+            try:
+                for path in ('/api/session', f'/api/v1/work?organization_id={self.au_id}'):
+                    with self.subTest(path=path):
+                        status, value, _ = self.request(path)
+                        self.assertEqual((status, value.get('code')), (409, 'incompatible_state'))
+            finally:
+                with cx:
+                    cx.execute('UPDATE creation_adoptions SET adopted_at=?', (adopted_at,))
 
     def test_historical_charter_corruption_is_rejected_even_after_a_later_amendment(self):
         charter = copy.deepcopy(self.read()["au"]["charter"])
@@ -28,13 +84,13 @@ class GovernancePersistenceTests(GovernanceCase):
             original = cx.execute("SELECT data FROM charters WHERE version=2").fetchone()[0]
             cx.execute("UPDATE charters SET data=? WHERE version=2", (json.dumps(charter),))
         try:
-            status, value, _ = self.request("/api/v1/aus/" + self.au_id)
-            self.assertEqual((status, value.get("code")), (409, "incompatible_state"), "Historical rules are part of effective-authority evidence")
+            self.assertEqual(self.request('/api/v1/aus/' + self.au_id)[0], 200)
+            self.assert_invalid_audit()
         finally:
             with closing(sqlite3.connect(self.database())) as cx, cx:
                 cx.execute("UPDATE charters SET data=? WHERE version=2", (original,))
 
-    def test_command_payload_and_receipt_corruption_are_detected_before_read_or_replay(self):
+    def test_command_payload_and_receipt_corruption_are_detected_on_audit_and_replay(self):
         receipt, request = self.success("set_goal", {"goal": "Original adopted objective", "reason": "Known original request"})
         for column in ("payload", "receipt"):
             with self.subTest(column=column):
@@ -47,8 +103,7 @@ class GovernancePersistenceTests(GovernanceCase):
                         damaged["actor_principal_id"] = "misattributed-subject"
                     cx.execute(f"UPDATE governance_commands SET {column}=? WHERE id=?", (json.dumps(damaged), receipt["id"]))
                 try:
-                    status, value, _ = self.request("/api/v1/aus/" + self.au_id)
-                    self.assertEqual((status, value.get("code")), (409, "incompatible_state"))
+                    self.assert_invalid_audit()
                     self.assertEqual(self.request("/api/v1/governance/commands", request)[0], 409)
                 finally:
                     with closing(sqlite3.connect(self.database())) as cx, cx:
@@ -61,7 +116,7 @@ class GovernancePersistenceTests(GovernanceCase):
             damaged["goal"] = "Host edited goal without governance adoption"
             cx.execute("UPDATE state SET data=?", (json.dumps(damaged),))
         try:
-            self.assertEqual(self.request("/api/v1/aus/" + self.au_id)[0], 409)
+            self.assert_invalid_audit()
         finally:
             with closing(sqlite3.connect(self.database())) as cx, cx:
                 cx.execute("UPDATE state SET data=?", (original,))

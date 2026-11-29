@@ -14,10 +14,11 @@ Failure contract used by the work runtime:
   never be reported as a definite refusal or proof of no execution.
 """
 import copy
+import hashlib
 import time
 from contextlib import nullcontext
 
-from .adapters.work_execution_store import wire_digest
+from .adapters.work_execution_store import wire_bytes
 from .errors import Rejected, require
 from .model_service import ServiceError
 
@@ -68,14 +69,21 @@ class ModeldWorkTransport:
     def chat(self, package, messages, tools):
         return self.chat_body(self.body(package, messages, tools))
 
-    def chat_body(self, body, *, post_guard=nullcontext):
+    def chat_body(self, body, *, post_guard=nullcontext, wire_json=None, request_sha256=None):
         """Send exact saved wire input after final admission; network waits hold no lock."""
-        body = copy.deepcopy(body)
         request_id = body["id"]
+        wire = wire_json.encode('utf-8') if wire_json is not None else None
+        if wire is None and request_sha256 is None:
+            wire = wire_bytes(body)
+        expected_digest = request_sha256 if wire is None else hashlib.sha256(wire).hexdigest()
+        options = {'wire_payload': wire} if wire is not None else {}
+        path = '/v1/wire-requests' if wire is not None else '/v1/requests'
         try:
             with post_guard():
-                self.client.call("POST", "/v1/requests", body)
+                self.client.call('POST', path, body, **options)
         except ServiceError as error:
+            if wire is not None and error.status == 404:
+                raise Rejected('模型服务不支持原始字节请求；本轮未执行，请先升级模型服务') from None
             if error.status in DEFINITE:
                 raise Rejected("模型服务拒绝本次请求；本轮未执行，未产生步进事实") from None
             raise
@@ -87,7 +95,7 @@ class ModeldWorkTransport:
             remote = self.client.request(request_id, self.au_id)
             if remote.get("id") != request_id or remote.get("au_id") != self.au_id:
                 raise ServiceError("模型服务回执范围不匹配；原调用待核对")
-            if remote.get("request_digest") != wire_digest(body):
+            if remote.get("request_digest") != expected_digest:
                 raise ServiceError("模型服务原输入摘要不匹配；原调用待核对")
             events = self.client.events(request_id, self.au_id, after).get("events", [])
             for event in events:

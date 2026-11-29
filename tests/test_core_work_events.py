@@ -79,7 +79,7 @@ class WorkEventsTests(WorkHttpChainTests):
         return self.request('/api/v1/work/events?' + urlencode(params), token=token)
 
     def model_posts(self):
-        return [x for x in ModeldDouble.seen if x[:2] == ('POST', '/v1/requests')]
+        return [x for x in ModeldDouble.seen if x[:2] == ('POST', '/v1/wire-requests')]
 
     def test_original_projection_is_private_read_only_and_survives_restart(self):
         self.seeded()

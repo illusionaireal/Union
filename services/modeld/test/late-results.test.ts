@@ -37,7 +37,11 @@ async function setup(infer: InferenceKernel['infer']) {
       'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   expect((await call('POST', '/v1/grants', { id: 'grant-facts', au_id: 'au-facts', account_ref: 'account-facts',
     model_ids: ['model-facts'] }, true)).status).toBe(201);
-  return { service, call, dispatches: () => dispatches };
+  const postWire = (body: string) => fetch(new URL('/v1/wire-requests', service.url), {
+    method: 'POST', body, headers: { authorization: 'Bearer ' + 'facts-worker-'.padEnd(48, 'w'),
+      'content-type': 'application/json' },
+  });
+  return { service, call, postWire, dispatches: () => dispatches };
 }
 async function settled(call: Awaited<ReturnType<typeof setup>>['call']) {
   for (let n = 0; n < 100; n++) {
@@ -49,6 +53,20 @@ async function settled(call: Awaited<ReturnType<typeof setup>>['call']) {
   }
   throw new Error('controlled request did not finish');
 }
+
+test('raw inference hashes the original UTF-8 bytes and only replays identical bytes', async () => {
+  const { call, postWire, dispatches } = await setup(async () => knownResult);
+  const body = JSON.stringify({ ...input(), messages: [{ role: 'user', content: '原始文本' }] }, null, 2);
+  const raw = `${body}\n`;
+  const expected = createHash('sha256').update(raw).digest('hex');
+  const initial = await postWire(raw);
+  expect(initial.status).toBe(202);
+  expect(await initial.json()).toMatchObject({ request_digest: expected });
+  expect((await postWire(raw)).status).toBe(202);
+  expect((await postWire(body)).status).toBe(409);
+  expect(await settled(call)).toMatchObject({ state: 'completed', request_digest: expected });
+  expect(dispatches()).toBe(1);
+});
 
 test('revocation after completion preserves original AU evidence and digest but removes action authorization', async () => {
   const { call, dispatches } = await setup(async () => knownResult);

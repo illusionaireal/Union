@@ -9,72 +9,34 @@ from ..errors import Rejected, require
 
 MAX_EXECUTION_BYTES = 8 * 1024 * 1024
 MAX_WIRE_DEPTH = 64
+WORK_EXECUTION_FORMAT = 'sealed-utf8-v1'
 
 
-def _wire_number(value):
-    """JS JSON.parse uses binary64; its shortest decimal uses fixed [-6, 21)."""
-    try:
-        number = float(value)
-    except (OverflowError, ValueError) as error:
-        raise Rejected("模型 wire 数值超出有限 binary64 范围；未派发") from error
-    require(math.isfinite(number), "模型 wire 不支持非有限数值；未派发")
-    if number == 0:
-        return "0"
-    negative = "-" if number < 0 else ""
-    text = repr(abs(number)).lower()
-    mantissa, _, power = text.partition("e")
-    whole, _, fraction = mantissa.partition(".")
-    digits = (whole + fraction).lstrip("0")
-    exponent = int(power or "0") - len(fraction)
-    while digits.endswith("0"):
-        digits = digits[:-1]
-        exponent += 1
-    position = len(digits) + exponent
-    if 0 < position <= 21:
-        if position >= len(digits):
-            result = digits + "0" * (position - len(digits))
-        else:
-            result = digits[:position] + "." + digits[position:]
-    elif -6 < position <= 0:
-        result = "0." + "0" * -position + digits
-    else:
-        result = digits[0] + ("." + digits[1:] if len(digits) > 1 else "")
-        result += "e" + ("+" if position > 0 else "") + str(position - 1)
-    return negative + result
-
-
-def _wire_string(value):
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError as error:
-        raise Rejected("模型 wire 含孤立 Unicode 代理字符；当前 UTF-8 通道不能发送") from error
-    return json.dumps(value, ensure_ascii=False)
-
-
-def _canonical_wire(value, depth=0):
+def _validate_wire(value, depth=0):
     require(depth <= MAX_WIRE_DEPTH, "模型 wire 嵌套过深或含循环；未派发")
-    if value is None:
-        return "null"
-    if type(value) is bool:
-        return "true" if value else "false"
-    if type(value) in (int, float):
-        return _wire_number(value)
-    if isinstance(value, str):
-        return _wire_string(value)
-    if isinstance(value, list):
-        return "[" + ",".join(_canonical_wire(item, depth + 1) for item in value) + "]"
-    require(isinstance(value, dict) and all(isinstance(key, str) for key in value),
-            "模型 wire 必须使用 JSON 类型与文本对象键；未派发")
-    quoted = {key: _wire_string(key) for key in value}
-    keys = sorted(value, key=lambda key: key.encode("utf-16-be"))
-    return "{" + ",".join(quoted[key] + ":" + _canonical_wire(value[key], depth + 1) for key in keys) + "}"
+    if type(value) in (list, dict):
+        if isinstance(value, dict):
+            require(all(isinstance(key, str) for key in value), "模型 wire 只允许文本对象键")
+        for item in value.values() if isinstance(value, dict) else value:
+            _validate_wire(item, depth + 1)
+    elif type(value) in (int, float):
+        require(math.isfinite(value), "模型 wire 不支持非有限数值；未派发")
+    else:
+        require(value is None or isinstance(value, (str, bool)), "模型 wire 必须使用 JSON 类型")
+
+
+def wire_bytes(body):
+    try:
+        _validate_wire(body)
+        payload = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+    except (ValueError, OverflowError) as error:
+        raise Rejected("模型 wire 不能编码为有限 UTF-8 JSON；未派发") from error
+    require(len(payload) <= MAX_EXECUTION_BYTES, "模型 wire 超过有界存储上限；未派发")
+    return payload
 
 
 def wire_digest(body):
-    """Match modeld's JS canonical after JSON.parse, including binary64 and UTF16."""
-    payload = _canonical_wire(body).encode("utf-8")
-    require(len(payload) <= MAX_EXECUTION_BYTES, "模型 wire 超过有界存储上限；未派发")
-    return hashlib.sha256(payload).hexdigest()
+    return hashlib.sha256(wire_bytes(body)).hexdigest()
 
 
 class WorkExecutionStore:
@@ -113,11 +75,11 @@ class WorkExecutionStore:
                     and wire_body.get("messages") == plan["messages"] and wire_body.get("tools") == plan["tools"]
                     and wire_body.get("generation") == {"maxOutputTokens": connection["max_output_tokens"]},
                     "宿主模型 wire 输入与原 AU、请求、模型授权或消息快照不匹配；未派发")
-        wire_payload = _canonical_wire(wire_body).encode('utf-8') if wire_body is not None else None
+        wire_payload = wire_bytes(wire_body) if wire_body is not None else None
         request_sha256 = hashlib.sha256(wire_payload).hexdigest() if wire_payload is not None else None
         value = {"request": copy.deepcopy(request), "plan": copy.deepcopy(plan),
                  "model_request_id": step["model_request_id"], "step_ref": step["step_ref"],
-                 "attempt_id": step["attempt_id"], "wire_body": copy.deepcopy(wire_body)}
+                 "attempt_id": step["attempt_id"], "wire_json": wire_payload.decode('utf-8') if wire_payload else None}
         payload = encoded(value)
         return payload, request_sha256, len(wire_payload or b''), len(payload.encode('utf-8'))
 
@@ -154,9 +116,13 @@ class WorkExecutionStore:
                 and value["request"]["id"] == step["command_id"]
                 and value["plan"]["context_scope"] == step["context_scope"]
                 and value["plan"]["connection"] == step["connection"], "原执行命令或授权快照不匹配")
+        if 'wire_json' in value:
+            value['wire_body'] = json.loads(value['wire_json']) if value['wire_json'] is not None else None
+            if value['wire_json'] is not None:
+                require(hashlib.sha256(value['wire_json'].encode('utf-8')).hexdigest() == step['request_sha256'],
+                        "原模型输入字节摘要不匹配")
         if value["wire_body"] is not None:
-            require(wire_digest(value["wire_body"]) == step["request_sha256"]
-                    and value["wire_body"]["id"] == step["model_request_id"]
+            require(value["wire_body"]["id"] == step["model_request_id"]
                     and value["wire_body"]["au_id"] == value["request"]["organization_id"],
                     "原模型输入摘要或范围不匹配")
         return value

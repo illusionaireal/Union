@@ -186,7 +186,7 @@ class AcceptanceInterventionTests(unittest.TestCase):
         original_transport = ModeldWorkTransport.chat_body
         case = bounded.RealBoundedAcceptanceTests()
         count = 0
-        def model(channel, body, *, post_guard):
+        def model(channel, body, *, post_guard, wire_json, request_sha256):
             nonlocal count
             with post_guard():
                 pass

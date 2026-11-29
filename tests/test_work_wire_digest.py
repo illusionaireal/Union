@@ -1,8 +1,7 @@
-"""Actual modeld canonical oracle, with no runtime Node dependency in Python core."""
+"""Exact UTF-8 model request bytes and pre-dispatch validation."""
 import json
 import math
 import os
-from pathlib import Path
 import random
 import shutil
 import struct
@@ -10,28 +9,23 @@ import subprocess
 import sys
 import unittest
 
-from ai_union.adapters.work_execution_store import wire_digest
+from ai_union.adapters.work_execution_store import wire_bytes, wire_digest
 from ai_union.errors import Rejected
 from tests.test_work_recovery import WorkRecoveryTests
 
 NODE = os.environ.get("UNION_TEST_NODE") or shutil.which("node")
 
 
-@unittest.skipUnless(NODE, "Node is required only for the actual modeld canonical test oracle")
+@unittest.skipUnless(NODE, "Node is required only for the raw-byte test oracle")
 class ModeldWireDigestOracleTests(unittest.TestCase):
     def oracle(self, value):
-        source = (Path(__file__).resolve().parents[1] / "services/modeld/src/journal.ts").read_text(encoding="utf-8")
-        start = source.index("export function canonical(")
-        end = source.index("\nconst digest", start)
-        canonical = source[start:end].replace("export function canonical(value: any): string",
-                                              "function canonical(value)")
-        script = canonical + "\nconst v=JSON.parse(require('node:fs').readFileSync(0,'utf8'));" + \
-            "process.stdout.write(require('node:crypto').createHash('sha256').update(canonical(v)).digest('hex'));"
-        completed = subprocess.run([NODE, "-e", script], input=json.dumps(value, ensure_ascii=True, allow_nan=False),
-                                   text=True, encoding="utf-8", capture_output=True, timeout=10, check=True)
-        return completed.stdout
+        raw = wire_bytes(value)
+        self.assertEqual(json.loads(raw), value)
+        script = "process.stdout.write(require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync(0)).digest('hex'));"
+        completed = subprocess.run([NODE, '-e', script], input=raw, capture_output=True, timeout=10, check=True)
+        return completed.stdout.decode('ascii')
 
-    def test_all_native_number_boundaries_match_actual_modeld_after_wire_json_parse(self):
+    def test_native_number_boundaries_are_hashed_before_json_parse(self):
         numbers = [1.0, -0.0, 1e-7, 1e-6, 1e20, 1e21, -1e-7, -1e21, 0.5,
                    sys.float_info.max, -sys.float_info.max, sys.float_info.min,
                    math.nextafter(0, 1), -math.nextafter(0, 1),
@@ -42,12 +36,12 @@ class ModeldWireDigestOracleTests(unittest.TestCase):
                                                "providerMetadata": {"numbers": numbers}}]}}}]}
         self.assertEqual(wire_digest(value), self.oracle(value))
 
-    def test_utf16_key_order_and_json_string_escaping_match_actual_modeld(self):
-        value = {"\ue000": "BMP", "\U00010000": "astral before BMP under UTF16", "\U0001f600": "emoji",
+    def test_unicode_keys_and_json_escaping_are_hashed_as_utf8(self):
+        value = {"\ue000": "BMP", "\U00010000": "astral", "\U0001f600": "emoji",
                  "controls": "\x00\b\t\n\f\r\x1f\"\\/中文\u2028\u2029"}
         self.assertEqual(wire_digest(value), self.oracle(value))
 
-    def test_seeded_finite_binary64_values_match_actual_modeld(self):
+    def test_seeded_finite_binary64_values_keep_the_original_byte_digest(self):
         randomizer = random.Random(92)
         numbers = []
         while len(numbers) < 512:

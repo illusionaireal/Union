@@ -67,8 +67,10 @@ class WorkLoopReceiptTests(WorkDispatchTests):
         request = self.loop_request()
         receipt = self.after_first_turn(request, lambda: self.request("/api/auth/logout", {}))
         self.assert_completed_facts(receipt)
-        stored = self.app.work.store.receipt(self.directory, self.au_id, request["id"],
-                                             self.principal, self.intent)
+        from ai_union.adapters.au_catalog import read_au
+        entry, intent = self.app.creation.catalog.located_entry(self.au_id)
+        with read_au(self.app.root, entry, creation=intent) as (cx, _, _, _):
+            stored = self.app.work.store.receipt_in(cx, self.au_id, request["id"], self.principal)
         self.assertEqual(stored, receipt)
         status, _, _ = self.request("/api/v1/governance/receipts?organization_id=" + self.au_id
                                     + "&id=" + request["id"])

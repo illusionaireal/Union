@@ -200,10 +200,10 @@ class RealBoundedAcceptanceTests(RealChannelCase):
         observed = []
         original_chat = ModeldWorkTransport.chat_body
 
-        def observe_chat(channel, body, *, post_guard):
+        def observe_chat(channel, body, **options):
             item = {"run_id": body["id"], "messages": copy.deepcopy(body["messages"])}
             observed.append(item)
-            answer, usage = original_chat(channel, body, post_guard=post_guard)
+            answer, usage = original_chat(channel, body, **options)
             item["usage"] = copy.deepcopy(usage)
             return answer, usage
 

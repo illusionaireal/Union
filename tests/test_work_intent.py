@@ -111,7 +111,7 @@ class WorkIntentTests(ModelAccessCase):
         card = self.wait_intent('delivered')
         self.assertEqual(card['status'], 'delivered')
         self.assertEqual(card['attempts'][0]['id'], receipt['attempt_id'])
-        self.assertEqual(len([path for path, _ in self.provider.posts if path == '/v1/requests']), 2)
+        self.assertEqual(len(self.model_posts()), 2)
         self.assertEqual(card['budget']['used'], 2)
         self.assertIn(data['constraints'], self.model_posts()[0]['messages'][1]['content'])
 
@@ -134,6 +134,28 @@ class WorkIntentTests(ModelAccessCase):
         self.assertEqual((status, replay['receipt']), (200, response['receipt']))
 
 
+    def test_candidate_requires_explicit_current_channel_authority(self):
+        data = self.prepare_intent('governor_review')
+        channel = work_support.FakeTransport([
+            {'content': '', 'tool_calls': [{'id': 'read-import', 'type': 'function', 'function': {
+                'name': 'read_document', 'arguments': json.dumps({'path': '研究资料.md'})}}]},
+            {'content': '资料概要：项目由三个模块组成。', 'tool_calls': []},
+        ])
+        self.app.work.transport = channel
+        _, response, request = self.work_command(self.au_id, 'start_work_intent', data)
+        self.assertEqual(response['receipt']['status'], 'succeeded', response)
+        card = self.wait_intent('awaiting_decision')
+        decision = {key: value for key, value in card['intent']['decision'].items() if key != 'authorized_principal_id'}
+        decision.update(work_id=card['id'], intent_id=request['id'], reason='采用原候选')
+        status, response, _ = self.work_command(self.au_id, 'decide_work_intent', decision)
+        self.assertEqual((status, response['receipt']['status']), (200, 'rejected'), response)
+        self.assertEqual(self.works()['works'][0]['intent']['status'], 'awaiting_decision')
+        candidate = card['steps'][-1]['model_request_id']
+        channel.current_authorized = lambda request_id, request_digest: request_id == candidate and request_digest is None
+        status, response, _ = self.work_command(self.au_id, 'decide_work_intent', decision)
+        self.assertEqual((status, response['receipt']['status']), (200, 'succeeded'), response)
+        self.wait_intent('delivered')
+
     def test_revoked_remote_grant_refuses_before_accepting_original_work(self):
         data = self.prepare_intent()
         self.channel()
@@ -143,8 +165,19 @@ class WorkIntentTests(ModelAccessCase):
         self.assertEqual(self.works()['works'], [])
         self.assertEqual(self.model_posts(), [])
 
+    def test_start_intent_accepts_an_opaque_request_id_and_recovers_original_receipt(self):
+        data = self.prepare_intent()
+        self.channel()
+        with patch('ai_union.application.work_intent.wake'):
+            status, response, request = self.work_command(self.au_id, 'start_work_intent', data,
+                                                          request_id='ordinary-request-id')
+        self.assertEqual(status, 200, response)
+        self.assertEqual(response['receipt']['status'], 'succeeded')
+        replay_status, replay, _ = self.request('/api/v1/work/commands', request)
+        self.assertEqual((replay_status, replay['receipt']), (200, response['receipt']))
+
     def model_posts(self):
-        return [body for path, body in self.provider.posts if path == '/v1/requests']
+        return [body for path, body in self.provider.posts if path == '/v1/wire-requests']
 
     def test_two_independent_intents_survive_each_others_versioned_progress(self):
         data = self.prepare_intent()
@@ -204,9 +237,9 @@ class WorkIntentTests(ModelAccessCase):
         status, response, _ = self.request('/api/v1/work/commands', request, token=outsider)
         self.assertEqual((status, response['code']), (403, 'not_authorized'))
         other = self.create(creation('u121-cross-au'))['organization_id']
-        status, response, _ = self.request('/api/v1/work/commands', request | {'organization_id': other})
+        status, response, _ = self.request('/api/v1/work/commands', request | {'organization_id': other}, token=outsider)
         self.assertEqual((status, response['code']), (403, 'not_authorized'))
-        status, response, _ = self.request('/api/v1/work/commands', request | {'id': str(uuid.uuid4())})
+        status, response, _ = self.request('/api/v1/work/commands', request | {'id': 'invalid/id'})
         self.assertEqual((status, response['code']), (400, 'invalid_request'))
         for kind, details in (
                 ('reserve_step', {}), ('run_loop', {}), ('run_step', {}),

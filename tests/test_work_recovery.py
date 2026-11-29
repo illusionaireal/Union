@@ -1,9 +1,11 @@
 """U-092 original-attempt recovery through real HTTP and SQLite, no real models."""
 import copy
 import json
+import sqlite3
 import unittest
 from unittest.mock import patch
 
+from ai_union.adapters.core_au_store import encoded
 from ai_union.model_service import ServiceError
 from ai_union.work_transport import ModeldWorkTransport
 
@@ -18,8 +20,8 @@ class RecoveryClient:
         self.crash_post = False
         self.authorized = True
 
-    def call(self, method, path, body=None):
-        assert method == "POST" and path == "/v1/requests"
+    def call(self, method, path, body=None, *, wire_payload=None):
+        assert method == "POST" and path == ("/v1/wire-requests" if wire_payload is not None else "/v1/requests")
         assert body["id"] not in self.requests, "original model request POST replay"
         self.posts.append(copy.deepcopy(body))
         self.requests[body["id"]] = copy.deepcopy(body)
@@ -65,6 +67,9 @@ class WorkRecoveryTests(WorkDispatchTests):
             self.app.work.run_step(self.token, request)
         original = copy.deepcopy(self.card()["steps"][0])
         self.assertEqual(original.get("dispatch_phase"), "dispatching")
+        with self.app.work.store.transaction(self.directory) as cx:
+            phases = {row[0] for row in cx.execute("SELECT kind FROM governance_events")}
+        self.assertNotIn('work_dispatch_dispatching', phases)
         self.assertEqual(len(original.get("request_sha256", "")), 64)
         self.stop(); self.start()
         self.wire(client)
@@ -80,20 +85,38 @@ class WorkRecoveryTests(WorkDispatchTests):
         self.assertEqual(client.lookups, [(step["model_request_id"], self.au_id)] * 2)
         self.assertEqual(self.card()["results"][0]["content"], "original recovered result")
 
+    def test_late_observation_after_usage_reconciliation_keeps_settlement_on_restart(self):
+        from ai_union.application.work_recovery import observe
+        request = self.arrange()
+        client = self.wire()
+        client.crash_post = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.app.work.run_step(self.token, request)
+        step = self.card()['steps'][0]
+        _, value, _ = self.work_command(self.au_id, 'reconcile_step', {
+            'work_id': 'work-overview', 'step_id': step['step_ref'], 'status': 'used', 'reason': '核对原请求用量'})
+        self.assertEqual(value['receipt']['model_outcome'], 'not_adoptable', value)
+        usage = self.card()['steps'][0]['usage']
+        version = self.state()['version']
+        observe(self.app.work, self.directory, self.intent, request, self.principal,
+                {'content': 'late private observation'}, {'input_tokens': 20}, action_authorized=False)
+        self.stop(); self.start()
+        step = self.card()['steps'][0]
+        self.assertTrue(step['observed_sha256'])
+        self.assertEqual((step['status'], step['adoption_pending'], step['usage']), ('used', False, usage))
+        self.assertEqual(self.state()['version'], version)
+        self.assertEqual(self.card().get('results', []), [])
+        self.assertEqual(len(client.posts), 1)
+
     def test_proven_prepared_recovery_dispatches_frozen_original_request_once(self):
         request = self.arrange()
         client = self.wire()
-        original = self.app.work.store.save
-        def interrupt_after_prepare(cx, state, charter, command, *args, **kwargs):
-            original(cx, state, charter, command, *args, **kwargs)
-            if command["kind"] == "work_dispatch_prepared":
+        def before_dispatch(state):
+            if state['work_runtime']['works']['work-overview']['steps'][0]['dispatch_phase'] == 'dispatching':
                 self.assertEqual(client.posts, [])
-        # A crash at the next dispatching transaction leaves the prepare commit intact.
-        def before_dispatch(cx, state, charter, command, *args, **kwargs):
-            if command["kind"] == "work_dispatch_dispatching":
                 raise KeyboardInterrupt("controlled loss before dispatching commit")
-            return interrupt_after_prepare(cx, state, charter, command, *args, **kwargs)
-        with patch.object(self.app.work.store, "save", side_effect=before_dispatch):
+            return encoded(state)
+        with patch("ai_union.application.work_recovery.encoded", side_effect=before_dispatch):
             with self.assertRaises(KeyboardInterrupt):
                 self.app.work.run_step(self.token, request)
         original_step = copy.deepcopy(self.card()["steps"][0])
@@ -183,8 +206,18 @@ class WorkRecoveryTests(WorkDispatchTests):
         self.assertFalse(self.works()["works"][0]["attempts"][0].get("recovery", {}).get("eligible", True))
         self.stop(); self.start()
         before = self.dump()
-        attempt = self.works()["works"][0]["attempts"][0]
+        statements = []
+        connect = sqlite3.connect
+
+        def traced(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with patch('sqlite3.connect', side_effect=traced):
+            attempt = self.works()["works"][0]["attempts"][0]
         self.assertTrue(attempt.get("recovery", {}).get("eligible"), attempt)
+        self.assertEqual(sum('SELECT data FROM state WHERE id=1' in statement for statement in statements), 1)
         self.assertEqual(self.dump(), before)
         serialized = json.dumps(self.works())
         self.assertNotIn("wire_body", serialized)

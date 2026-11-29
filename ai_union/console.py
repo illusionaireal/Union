@@ -70,7 +70,7 @@ class Console:
             self.work.transport_factory = self._work_channel_factory()
             self.creation.catalog.recover()
             # Validate the whole catalog before any AU receives recovery writes.
-            engines = self._legacy_engines()
+            engines = self._legacy_engines(verify=True)
             # Stale job receipts are uncertain, never automatically replayed.
             for e in engines:
                 with e.transaction() as cx:
@@ -105,15 +105,15 @@ class Console:
             self._resolve_entry(entry)
         return entries
 
-    def _resolve_entry(self, entry):
+    def _resolve_entry(self, entry, *, verify=False):
         intent = self.creation.catalog.intent_for_au(entry["id"])
-        directory, profile = resolve_directory(self.root, entry, creation=intent)
+        directory, profile = resolve_directory(self.root, entry, creation=intent, verify=verify)
         if profile == "core_v1" and intent is None:
             raise CoreError("incompatible_state", "AU 缺少唯一原创建意图；请保留记录核对")
         return directory, profile
 
-    def _legacy_engines(self):
-        resolved = [self._resolve_entry(item) for item in self._catalog_entries()]
+    def _legacy_engines(self, *, verify=False):
+        resolved = [self._resolve_entry(item, verify=verify) for item in self._catalog_entries()]
         return [Engine(directory) for directory, profile in resolved if profile == "legacy_v0"]
 
     def _catalog_engine(self, entry):
@@ -216,8 +216,8 @@ class Console:
                 "session_scope": session["view_id"],
                 "executors": (["fixture"] if self.fixture is not None else []) + (["codex"] if self.enable_codex else []) + (["api"] if self.enable_api else [])}
 
-    def core_au(self, token, au_id):
-        return self.creation.read(self.session(token), au_id)
+    def core_au(self, token, au_id, *, history=False):
+        return self.creation.read(self.session(token), au_id, history=history)
 
     def core_receipt(self, token, request_id):
         principal = self.creation.principal(self.session(token))
