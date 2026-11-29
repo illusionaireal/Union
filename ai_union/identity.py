@@ -7,7 +7,8 @@ import re
 import secrets
 import time
 import uuid
-from .engine import encoded, require
+from .domain.primitives import encoded
+from .errors import require
 
 SESSION_SECONDS = 8 * 3600
 REMEMBER_SECONDS = 30 * 86400

@@ -7,7 +7,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from ai_union.engine import Rejected, encoded
+from ai_union.legacy.engine import Rejected, encoded
 from ai_union.model_accounts import ModelAccounts
 from tests import test_core_creation as http, test_model_accounts as models
 from tests.test_core_isolation import files

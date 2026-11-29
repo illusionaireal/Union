@@ -5,7 +5,7 @@ import hashlib
 from ..adapters.core_au_store import CoreAUStore, encoded
 from ..adapters.material_store import MaterialStore
 from ..domain import governance, materials, work
-from ..engine import identifier, now
+from ..domain.primitives import identifier, now
 from ..errors import CoreError, Rejected, require
 
 

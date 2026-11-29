@@ -110,6 +110,22 @@ it('keeps historic input readable after this Work closes without offering a new 
   expect(requests).toHaveLength(0);
 });
 
+it('restores a refused input draft after reload without sending it again', async () => {
+  vi.mocked(api.coreWorkCommand).mockImplementation(async request => {
+    requests.push(request);
+    return {receipt: {id: String(request.id), kind: request.kind, organization_id: 'core-au', base_version: request.base_version,
+      actor_principal_id: state.session.principal_id, status: 'rejected', version: read.version, message: '拒绝了这次输入'}};
+  });
+  const opened = mount('/au/core-au/work/work-original');
+  fireEvent.click(await fill());
+  await screen.findByText('拒绝了这次输入');
+  opened.view.unmount();
+  mount('/au/core-au/work/work-original');
+  expect(await screen.findByLabelText('补充输入正文')).toHaveValue(content);
+  expect(screen.getByLabelText('补充依据')).toHaveValue('补充来源');
+  expect(requests).toHaveLength(1);
+});
+
 it('keeps legal Work reading and the original ID after a direct input-only authority refusal', async () => {
   vi.mocked(api.coreWorkCommand).mockImplementation(async request => {
     requests.push(request);

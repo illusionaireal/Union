@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ai_union.activity import activity
-from ai_union.engine import Engine
-from ai_union.observation import snapshot
-from ai_union.runner import exclusive, step
+from ai_union.legacy.activity import activity
+from ai_union.legacy.engine import Engine
+from ai_union.legacy.observation import snapshot
+from ai_union.legacy.runner import exclusive, step
 from tests.support import RESOURCES, init, organization
 
 

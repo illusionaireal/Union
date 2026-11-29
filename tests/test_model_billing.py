@@ -1,5 +1,5 @@
 import unittest
-from ai_union.engine import Rejected
+from ai_union.legacy.engine import Rejected
 
 
 class BillingTests(unittest.TestCase):

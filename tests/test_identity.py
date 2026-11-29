@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from unittest.mock import patch
 from ai_union.console import Console
-from ai_union.engine import Rejected
+from ai_union.legacy.engine import Rejected
 
 
 class IdentityTests(unittest.TestCase):

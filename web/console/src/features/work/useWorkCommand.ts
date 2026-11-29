@@ -310,6 +310,7 @@ export function useWorkCommand(
     data: Record<string, unknown>,
     baseVersion: number,
     preflight: (read: CoreWork) => Promise<void>,
+    onDispatch?: (id: string) => void,
   ) {
     if (busy.current || reference || initial.error) return;
     busy.current = true;
@@ -374,6 +375,7 @@ export function useWorkCommand(
       refs.current = next;
       setReference(original);
       requireCurrent();
+      onDispatch?.(original.id);
       dispatchedId = original.id;
       awaitingPostResponse = true;
       const response = await api.coreWorkCommand(request);

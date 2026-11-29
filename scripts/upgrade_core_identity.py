@@ -6,7 +6,7 @@ import sqlite3
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ai_union.engine import Rejected
+from ai_union.errors import Rejected
 from ai_union.identity_schema import upgrade
 
 

@@ -5,7 +5,7 @@ import unittest
 import uuid
 
 from ai_union.console import Console
-from ai_union.engine import Rejected
+from ai_union.legacy.engine import Rejected
 
 
 class CoreIdentityTests(unittest.TestCase):

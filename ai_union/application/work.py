@@ -9,7 +9,7 @@ from ..adapters.core_au_store import CoreAUStore, encoded
 from ..adapters.governance_store import command_in
 from ..adapters.work_context_store import WorkContextStore
 from ..domain import governance, work as rules, work_inputs as input_rules
-from ..engine import identifier, now
+from ..domain.primitives import identifier, now
 from ..errors import CoreError, Rejected, require
 from ..work_transport import UnadoptableWorkResult
 from . import work_dispatch as dispatch, work_intent

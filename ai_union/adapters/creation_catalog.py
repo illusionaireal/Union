@@ -3,7 +3,7 @@ import hashlib
 import json
 
 from ..domain import creation as rules
-from ..engine import encoded, uid
+from ..domain.primitives import encoded, uid
 from ..errors import CoreError, Rejected, require
 
 

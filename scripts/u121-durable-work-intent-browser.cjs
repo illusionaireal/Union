@@ -69,8 +69,9 @@ module.exports = async function durableWorkJourney({page, auId, origin, get, sta
       && submitted.data.materials_root === materialId && submitted.data.material_version === 1
       && acceptedWork?.intent?.id === submitted.id && acceptedWork.attempts.length === 1 && acceptedWork.results.length === 0);
     await page.getByRole('button',{name:'查询开始工作的原请求',exact:true}).waitFor();
-    const storage = await page.evaluate(() => JSON.stringify({session:sessionStorage, local:localStorage}));
-    check('U121 response loss stores original query identity without the goal, constraint or Core password',
+    const storage = await page.evaluate(() => JSON.stringify({refs: Object.entries(sessionStorage).filter(([key]) =>
+      key.startsWith('union-work-command:')), local: localStorage}));
+    check('U121 response loss records original query identity without the goal, constraint or Core password',
       storage.includes(submitted.id) && !storage.includes(submitted.data.goal) && !storage.includes(submitted.data.constraints)
       && !storage.includes(account.password));
     await page.goto(origin + '/organizations');

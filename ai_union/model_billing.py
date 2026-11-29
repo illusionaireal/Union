@@ -2,7 +2,9 @@
 import hashlib
 import json
 import re
-from .engine import encoded, identifier, now, require, text
+from .domain.creation import text
+from .domain.primitives import encoded, identifier, now
+from .errors import require
 
 BASES=('metered','subscription','owned','unknown')
 RATE_FIELDS=('input_per_million_minor','output_per_million_minor','cache_read_per_million_minor')

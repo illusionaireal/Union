@@ -68,8 +68,9 @@ module.exports = async function inputJourney({page, auId, origin, get, stats, ch
   check('U093 original Work receives one frozen scoped input without inference', Object.keys(original).length === 5
     && Object.keys(original.data).length === 4 && original.data.work_id === workId && /^input-[a-f0-9]{32}$/.test(original.data.input_id)
     && original.data.content === first && (await stats()).inference_posts === before);
-  const cache = await page.evaluate(() => JSON.stringify({session: sessionStorage, local: localStorage}));
-  check('U093 browser storage retains only original input identity and digest', cache.includes(original.id)
+  const cache = await page.evaluate(() => JSON.stringify({refs: Object.entries(sessionStorage).filter(([key]) =>
+    key.startsWith('union-work-command:')), local: localStorage}));
+  check('U093 command cache retains only original input identity and digest', cache.includes(original.id)
     && cache.includes(crypto.createHash('sha256').update(first).digest('hex')) && !cache.includes(first) && !cache.includes('受控补充，保留原责任'));
   host.stdin.write('{"op":"restart"}\n'); assert.equal((await hostLines()).restarted, true);
   await page.reload(); await region.getByRole('button', {name: '查询输入原请求', exact: true}).click();

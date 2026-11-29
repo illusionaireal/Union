@@ -6,7 +6,7 @@ from ..adapters.core_au_store import CoreAUStore, encoded
 from ..adapters.work_input_store import WorkInputStore
 from ..adapters.work_context_store import MAX_CONTEXT_BYTES
 from ..domain import governance, work, work_inputs as rules
-from ..engine import identifier, now
+from ..domain.primitives import identifier, now
 from ..errors import CoreError, Rejected, require
 
 

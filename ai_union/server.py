@@ -12,9 +12,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .console import Console
-from .engine import ID, Rejected, encoded, require
-from .errors import CoreError
-from .observation import artifact
+from .domain.primitives import ID, encoded
+from .errors import CoreError, Rejected, require
 
 REPO = Path(__file__).resolve().parents[1]
 SPA_ROUTES = {"/", "/organizations", "/overview", "/members", "/tasks", "/artifacts",
@@ -43,8 +42,9 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, app, port=0, document=None, static_dir=None):
         self.app = app
-        from .subscriptions import Subscriptions
-        self.subscriptions = Subscriptions(app)
+        self._subscriptions = None
+        if os.environ.get('UNION_SUBSCRIPTION_AUTH_FILE') or os.environ.get('UNION_SUBSCRIPTION_V2_AUTH_FILE'):
+            self.subscriptions
         from .model_accounts import ModelAccounts
         self.model_accounts = ModelAccounts(app)
         self.static_dir = Path(static_dir or REPO / "web/console/dist").resolve()
@@ -52,6 +52,14 @@ class Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.cookie_name = "union_" + hashlib.sha256(str(app.root).encode()).hexdigest()[:12]
+
+    @property
+    def subscriptions(self):
+        with self.app.mutex:
+            if self._subscriptions is None:
+                from .legacy.subscriptions import Subscriptions
+                self._subscriptions = Subscriptions(self.app)
+            return self._subscriptions
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -228,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, app.model_connections(token, org_id))
             if path.path == '/api/model-export':
                 require(app.session(token)['role']=='board', '观察者不能导出连接')
-                from .model_portability import export_connections
+                from .legacy.model_portability import export_connections
                 return self.send(200, export_connections(app.engine(token, org_id)), headers={'Content-Disposition':'attachment; filename="union-models.json"'})
             if path.path == '/api/model-catalog':
                 require(app.session(token)['role']=='board', '观察者不能配置模型')
@@ -250,6 +258,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.path == "/api/receipts":
                 return self.send(200, {"receipt": app.receipt(token, org_id, query.get("id", [None])[0])})
             if path.path == "/api/artifact":
+                from .legacy.observation import artifact
                 result = artifact(app.engine(token, org_id), query.get("id", [None])[0])
                 if query.get("download") == ["1"]:
                     from urllib.parse import quote
@@ -332,7 +341,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     app = Console(args.root, json.loads(Path(args.fixture).read_text(encoding="utf-8")), args.enable_codex, enable_api=not args.disable_api)
     if args.novel_demo:
-        from .novel_demo import seed
+        from .legacy.novel_demo import seed
         seed(app)
     server = Server(app, args.port)
     access = {role: server.origin + "/#launch=" + app.ticket(role, platform_admin=args.enable_gateway_management and role == "board") for role in ("board", "observer")}

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from ai_union.catalog import EMPTY, SCHEMA_VERSION, Catalog, load, validate_record
-from ai_union.engine import Rejected
+from ai_union.legacy.engine import Rejected
 
 RECORD = {"provider": "example", "model": "example-chat-1", "context_window": 128000,
           "max_output_tokens": 8192, "tool_call": True, "reasoning": False,
@@ -166,14 +166,14 @@ class ConnectionMetadataTests(unittest.TestCase):
                 "api_key": "secret-value", "updated_at": "2026-11-01T00:00:00+00:00"}
 
     def test_unknown_model_reports_explicit_null(self):
-        from ai_union.model_api import public_connection
+        from ai_union.legacy.model_api import public_connection
         result = public_connection(self.row())
         self.assertIsNone(result["catalog"])
         self.assertTrue(result["has_api_key"])
         self.assertNotIn("secret-value", json.dumps(result, ensure_ascii=False))
 
     def test_known_model_adds_catalog_metadata(self):
-        from ai_union.model_api import public_connection
+        from ai_union.legacy.model_api import public_connection
         with tempfile.TemporaryDirectory() as folder:
             snapshot = Path(folder) / "catalog.json"
             snapshot.write_text(json.dumps({"version": SCHEMA_VERSION,

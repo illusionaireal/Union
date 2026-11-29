@@ -6,6 +6,7 @@ import sqlite3
 
 from ..domain.creation import FIELDS, prepared_state, valid_principal, validate_creation
 from ..domain.governance import SUPPORTED_SCHEMAS, validate_state
+from ..domain.primitives import encoded
 from ..errors import CoreError, Rejected, require
 
 INCOMPATIBLE = "AU 准备态记录不完整或不兼容；请保留原记录核对"
@@ -14,10 +15,6 @@ GOVERNED_CAPABILITIES = CAPABILITIES | {
     "local_governance": True, "charter_enforcement": "supported_local_rules", "supported_operations": ["record_memory"],
     "unavailable": ["model_dispatch", "resource_use", "external_commitment", "autonomous_business"],
 }
-
-
-def encoded(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
 class CoreAUStore:

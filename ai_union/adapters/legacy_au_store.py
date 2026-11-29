@@ -3,17 +3,17 @@ import os
 import secrets
 
 from ..domain.creation import FIELDS, validate_creation
-from ..engine import Engine, require
+from ..legacy.engine import Engine, require
 
 
 class LegacyAUStore:
     def create(self, directory, data, **_):
         require(set(data) - {"company", "controller_ref"} == FIELDS, "创建字段不完整或含不支持的字段")
         if "controller_ref" in data:
-            from ..au_contract import validate_descriptor
+            from ..legacy.au_contract import validate_descriptor
             validate_descriptor(data["controller_ref"])
         if "company" in data:
-            from ..company import validate_config, create
+            from ..legacy.company import validate_config, create
             validate_config(data["company"])
             require({"submit_chapter", "review_cycle"} <= set(data["charter"]["allowed_operations"]), "小说公司章程须授权模拟投稿与经营复盘")
         validate_creation({key: data[key] for key in FIELDS})
@@ -31,6 +31,6 @@ class LegacyAUStore:
                 state["company"] = create(data["company"])
                 engine._save(cx, state)
             if "controller_ref" in data:
-                from ..au_contract import configure_descriptor
+                from ..legacy.au_contract import configure_descriptor
                 configure_descriptor(engine, key, data["controller_ref"], "initial controller description", state["version"])
         return state

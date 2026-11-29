@@ -1,6 +1,5 @@
 """Shared finite tool-exchange rules; the owning runtime supplies authority/I/O."""
-import json
-
+from .domain.primitives import strict_json
 from .errors import require
 
 
@@ -12,7 +11,6 @@ def complete_tool_call(message, name, arguments):
             and call.get("type") == "function" and isinstance(call.get("function"), dict), "工具调用身份无效")
     function = call["function"]
     require(function.get("name") == name and isinstance(function.get("arguments"), str), "模型调用了未提供的工具")
-    from .model_api import strict_json
     require(strict_json(function["arguments"]) == arguments, "模型没有正确调用所选资料工具")
     return call
 
