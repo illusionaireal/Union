@@ -72,9 +72,7 @@ class Subscriptions:
                     cx.execute('UPDATE subscription_commands SET receipt=? WHERE id=?', (encoded(receipt), row['id']))
 
     def authorize(self, token):
-        session = self.app.session(token)
-        require(session['role'] == 'board' and session.get('platform_admin') and session['organizations'] is None,
-                '此操作需要宿主授予的平台管理员会话')
+        self.app.platform_session(token, '此操作需要宿主授予的平台管理员会话')
         return hashlib.sha256(token.encode()).hexdigest()
 
     def receipt(self, token, request_id):

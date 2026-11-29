@@ -173,6 +173,11 @@ it('keeps the next unsubmitted goal when an earlier success is rechecked after r
   const original = vi.mocked(api.coreWorkCommand).mock.calls[0][0];
   fireEvent.click(screen.getByRole('button', {name: '提出另一项工作'}));
   fireEvent.change(screen.getByLabelText('目标'), {target: {value: '下一项工作草稿'}});
+  const previous = work.works[0];
+  previous.attempts[0] = {...previous.attempts[0], status: 'closed'};
+  previous.attempts.push({...previous.attempts[0], id: 'a2', seq: 2, status: 'running'});
+  previous.attempt_ids.push('a2');
+  previous.intent = {...previous.intent!, attempt_id: 'a2', authorized_principal_id: 'successor'};
   opened.unmount();
   vi.mocked(api.coreWorkReceipt).mockResolvedValue({receipt: receipt(original)});
   mountNormal();
@@ -289,7 +294,7 @@ function workItem(overrides: Partial<CoreWorkItem> = {}): CoreWorkItem {
     materials_root: null, created_at: '', responsible: { member_id: 'm1', name: '研究成员', binding_id: 'b1', duty: '研究' },
     definition: { id: 'd1', version: 1, connection_id: 'c1', model: 'model', tools: [] },
     mandate: { id: 'ma1', version: 1, actions: [], active: true }, attempt_ids: ['a1'], result_ids: [],
-    tool_calls: [], attempts: [{ id: 'a1', seq: 1, status: 'running', outcome: null, started_at: '', ended_at: null }],
+    tool_calls: [], attempts: [{ id: 'a1', seq: 1, status: 'running', outcome: null, started_at: '', ended_at: null, owner_principal_id: 'p1' }],
     steps: [], budget: { max_calls: 2, reserved: 0, used: 1 },
     materials: { reference: null, available: false, documents: 0 }, results: [], input_seq: 0,
     ...overrides,

@@ -20,6 +20,8 @@ SPA_ROUTES = {"/", "/organizations", "/overview", "/members", "/tasks", "/artifa
               "/activity", "/resources", "/settings", "/models", "/gateways"}
 SPA_AU_SECTIONS = {"work", "results", "attention", "resources", "governance", "improvement", "collaboration"}
 STATIC_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+GATEWAY_ADMIN = {"/api/gateway-receipts", "/api/gateway-commands"}
+SUBSCRIPTION_ADMIN = {"/api/subscriptions", "/api/subscription-account", "/api/subscription-receipts", "/api/subscription-commands"}
 
 
 def _is_spa_route(path):
@@ -186,6 +188,7 @@ class Handler(BaseHTTPRequestHandler):
                 require(length <= 200000 or (isinstance(request, dict) and request.get('kind') == 'import_material'), "请求体大小不允许")
                 if not core_request:
                     require(app.session(token)["role"] == "board", "观察者不能提交操作")
+                self.authorize_legacy_options(path.path, token)
                 receipt = app.work.command(token, request) if path.path == '/api/v1/work/commands' else app.models.command(token, request) if path.path == '/api/v1/models/commands' else app.governance.command(token, request) if path.path == '/api/v1/governance/commands' else self.server.model_accounts.command(token, request) if path.path == '/api/model-account-commands' else self.server.subscriptions.command(token, request) if path.path == "/api/subscription-commands" else app.gateways.command(token, request) if path.path == "/api/gateway-commands" else app.command(token, request)
                 return self.send(202 if receipt["status"] == "accepted" else 200, {"receipt": receipt})
             if path.path == "/api/session":
@@ -220,6 +223,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.path == '/api/v1/receipts':
                 return self.send(200, {"receipt": app.core_receipt(token, query.get('id', [None])[0])})
             org_id = query.get("organization_id", [None])[0]
+            self.authorize_legacy_options(path.path, token, org_id)
             if path.path == '/api/model-service':
                 return self.send(200, self.server.model_accounts.status(token))
             if path.path == '/api/model-account-models':
@@ -277,6 +281,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.handle_api()
+
+    def authorize_legacy_options(self, path, token, org_id=None):
+        app = self.server.app
+        if path in SUBSCRIPTION_ADMIN:
+            app.platform_session(token, '此操作需要宿主授予的平台管理员会话')
+        elif path in GATEWAY_ADMIN or (path == '/api/gateways' and org_id is None):
+            app.platform_session(token, '会话没有平台网关管理权限')
+        elif path == '/api/gateways':
+            require(app.session(token)['role'] == 'board', '观察者不能读取网关连接参数')
+            app.engine(token, org_id)
 
     def discard_body(self):
         # Windows may reset a socket closed with unread POST data before the

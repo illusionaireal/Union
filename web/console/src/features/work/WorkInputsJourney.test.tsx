@@ -177,6 +177,29 @@ it('preserves a scoped draft after a transient Work read error', async () => {
   expect(requests).toHaveLength(0);
 });
 
+it('does not restore input drafted under an earlier charter and policy', async () => {
+  const first = mount('/au/core-au/work/work-original');
+  await fill('旧章程草稿');
+  first.view.unmount();
+  state.core.au.charter_version++;
+  state.core.au.policy_version++;
+  mount('/au/core-au/work/work-original');
+  expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
+  expect(JSON.stringify(sessionStorage)).not.toContain('旧章程草稿');
+});
+
+it('forgets all scoped input drafts when the original Work read is forbidden', async () => {
+  const first = mount('/au/core-au/work/work-original');
+  await fill('已撤权草稿');
+  vi.mocked(api.coreWork).mockRejectedValueOnce(new ApiError('权限已撤销', 403, 'not_authorized'));
+  fireEvent.click(screen.getByRole('button', {name: '刷新工作资料依据'}));
+  await screen.findByText(/权限已撤销/);
+  expect(JSON.stringify(sessionStorage)).not.toContain('已撤权草稿');
+  first.view.unmount();
+  mount('/au/core-au/work/work-original');
+  expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
+});
+
 it('records a delayed definite refusal after observed intake loss clears the draft', async () => {
   let refuse!: () => void;
   vi.mocked(api.coreWorkCommand).mockImplementation(request => new Promise((_, reject) => {

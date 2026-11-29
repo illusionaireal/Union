@@ -1,10 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { WorkScope } from './useWorkCommand';
 
+const storageKey = (scope: WorkScope, slot: string[]) =>
+  'union-work-draft:' + JSON.stringify([scope.serviceInstance, scope.principalId, scope.organizationId, ...slot]);
+
+export function forgetInputDrafts(scope: WorkScope) {
+  const prefix = storageKey(scope, ['input']).slice(0, -1) + ',';
+  try {
+    for (let index = sessionStorage.length - 1; index >= 0; index--) {
+      const key = sessionStorage.key(index);
+      if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
+    }
+  } catch { /* Storage can be disabled. */ }
+}
+
 export function useWorkDraft<Fields extends Record<string, string>>(
   scope: WorkScope, slot: string[], initial: Fields, stamp: string | null = '', persist = true,
 ) {
-  const key = 'union-work-draft:' + JSON.stringify([scope.serviceInstance, scope.principalId, scope.organizationId, ...slot]);
+  const key = storageKey(scope, slot);
   const [draft, setDraft] = useState(() => {
     let fields = initial;
     let submittedId: string | undefined;

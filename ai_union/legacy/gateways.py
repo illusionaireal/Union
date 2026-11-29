@@ -90,10 +90,7 @@ class Gateways:
                     cx.execute("UPDATE gateway_commands SET receipt=? WHERE id=?", (encoded(receipt), row["id"]))
 
     def authorize(self, token):
-        session = self.app.session(token)
-        require(session.get("platform_admin") is True and session["organizations"] is None,
-                "会话没有平台网关管理权限")
-        return session
+        return self.app.platform_session(token, '会话没有平台网关管理权限')
 
     def list(self, token, org_id=None):
         if org_id is None:

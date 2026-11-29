@@ -81,13 +81,14 @@ function InputBody({scope, workId, input, canRead, onAccessLost}: {
   </>;
 }
 
-export function WorkInputs({scope, work, version, canAppend, canRead, onAccessLost}: {
+export function WorkInputs({scope, work, version, charterVersion, policyVersion, canAppend, canRead, onAccessLost}: {
   scope: WorkScope; work: CoreWorkItem; version: number; canAppend: boolean; canRead: boolean; onAccessLost: () => void;
+  charterVersion: number; policyVersion: number;
 }) {
   const [note, setNote] = useState('');
   const feedbackId = useId();
   const command = useWorkCommand(scope, onAccessLost, {kind: 'append_work_input', workId: work.id});
-  const draftScope = canAppend ? JSON.stringify([provenance(work), canRead]) : null;
+  const draftScope = canAppend ? JSON.stringify([provenance(work), charterVersion, policyVersion, canRead]) : null;
   const {fields: {content, reason}, update, markSubmitted, clear} = useWorkDraft(scope, ['input', work.id], emptyInput, draftScope);
   const [previousDraftScope, setPreviousDraftScope] = useState(draftScope);
   if (draftScope !== previousDraftScope) {

@@ -126,5 +126,17 @@ class CoreEntrypointTests(unittest.TestCase):
                 cx.execute('UPDATE organizations SET folder=? WHERE id=?', (str(directory.relative_to(self.root)), au_id))
 
 
+    def test_denied_legacy_http_requests_do_not_initialize_optional_storage(self):
+        token = self.app.new_session('board')
+        for endpoint, body in (('gateways', None), ('gateway-receipts', None), ('gateway-commands', {}),
+                               ('subscriptions', None), ('subscription-account', None),
+                               ('subscription-receipts', None), ('subscription-commands', {})):
+            with self.subTest(endpoint=endpoint):
+                status, _, _ = self.request('/api/' + endpoint, body, token=token)
+                self.assertEqual(status, 403)
+                with self.app.read_catalog() as cx:
+                    self.assertIsNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name IN ('gateways', 'subscription_commands')").fetchone())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -168,6 +168,12 @@ class Console:
             require(session is not None and session["expires"] > time.monotonic(), "会话失效；请从宿主重新打开工作台")
             return dict(session)
 
+    def platform_session(self, token, refusal):
+        session = self.session(token)
+        require(session['role'] == 'board' and session.get('platform_admin') is True and session['organizations'] is None,
+                refusal)
+        return session
+
     def engine(self, token, organization_id):
         session = self.session(token)
         identifier(organization_id)

@@ -285,8 +285,7 @@ export function useWorkCommand(
       const row = read.works.find(item => item.id === original.workId);
       const intent = row?.intent;
       if (!row || !intent || intent.id !== original.intentId || intent.delivery_mode !== original.deliveryMode ||
-          intent.authorized_principal_id !== scope.principalId || intent.attempt_id !== r.attempt_id ||
-          !row.attempts.some(attempt => attempt.id === intent.attempt_id))
+          !row.attempts.some(attempt => attempt.seq === 1 && attempt.id === r.attempt_id && attempt.owner_principal_id === scope.principalId))
         throw new Error('回执与原工作不匹配，请核对开始工作的原请求。');
     }
     // A late response cannot overwrite a confirmed receipt or a subsequent command.

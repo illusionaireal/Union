@@ -343,6 +343,7 @@ export interface CoreWorkBudget {
 
 export interface CoreWorkAttempt {
   stale?: boolean;
+  owner_principal_id?: string;
   execution_owner?: {instance: string | null; epoch: number};
   recovery?: {eligible: boolean; reason: string};
   id: string;
