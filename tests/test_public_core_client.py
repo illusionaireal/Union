@@ -120,6 +120,18 @@ class PublicCoreHost(unittest.TestCase):
             if self.process.poll() is None:
                 self.process.terminate()
             self.process.wait(timeout=15)
+            if os.name == "nt":
+                # The venv launcher can exit before the Core process releases this file.
+                lock_path = self.root / "core" / "console.lock"
+                deadline = time.monotonic() + 5
+                while True:
+                    try:
+                        lock_path.unlink(missing_ok=True)
+                        break
+                    except PermissionError as error:
+                        if error.winerror != 32 or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.01)
             self.process = None
         if self.output is not None:
             self.output.close()
@@ -280,6 +292,8 @@ class PublicCoreClientTests(PublicCoreHost):
         listed = self.listed(self.owner)
         principal = self.owner_session["principal_id"]
         self.stop()
+        if os.name == "nt":
+            self.assertFalse((self.root / "core" / "console.lock").exists())
         self.start()
         reopened = HttpClient(self.port)
         self.assertEqual(self.authenticate(reopened, "login", "owner")["principal_id"], principal)
