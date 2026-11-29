@@ -150,6 +150,94 @@ describe('governance user journey', () => {
     expect(screen.getByText('内部文字记录：已启用')).toBeVisible();
   });
 
+  it('shows the current reserved matters and the configured timeout on the organization route', async () => {
+    const read = governedAU();
+    read.access.commands = [];
+    mount(read);
+    const program = await screen.findByText('治理主体与程序');
+    program.closest('details')!.open = true;
+    for (const value of ['保留事项', '章程、目标、资源、任职、授权、解散', '到期后退出 · 3600 秒']) {
+      expect(screen.getByText(value, { exact: true })).toBeVisible();
+    }
+    expect(screen.queryByText('指定后继者')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '退出治理' })).not.toBeInTheDocument();
+  });
+
+  it('distinguishes the confirmed successor from a current governance nomination', async () => {
+    const read = governedAU();
+    read.au.governance.unavailability = {
+      mode: 'successor_after_timeout',
+      timeout_seconds: 7200,
+      successor_principal_id: otherPrincipal,
+    };
+    read.au.governance.recovery_ack = { principal_id: otherPrincipal, policy_version: 1 };
+    read.au.governance.nomination = { principal_id: otherPrincipal, policy_version: 1, reason: '由对方自行确认提名' };
+    mount(read);
+    const program = await screen.findByText('治理主体与程序');
+    program.closest('details')!.open = true;
+    for (const value of ['到期后由已确认后继者接任 · 7200 秒', '指定后继者', '已确认政策 v1', '待确认提名', '由对方自行确认提名']) {
+      expect(screen.getByText(value, { exact: true })).toBeVisible();
+    }
+  });
+  it('withholds amendments and governance configuration when the effective charter forbids revision', async () => {
+    const read = governedAU();
+    read.au.charter.board_can_amend = false;
+    mount(read);
+    expect(await screen.findByText(read.au.charter.text)).toBeVisible();
+    expect(screen.getByText('现行章程关闭修订和治理程序调整。')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '修订章程' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '调整治理程序' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '退出治理' })).toBeEnabled();
+  });
+  it('opens a scoped appointment decision from the organization governance route', async () => {
+    mount();
+    const heading = await screen.findByRole('heading', { name: '责任成员' });
+    expect(within(heading.closest('section')!).getByText('记录决定依据')).toBeVisible();
+    await open('登记责任成员');
+    fill('成员姓名', '治理记录员');
+    expect(screen.getByLabelText('成员核心身份标识')).toHaveValue(principal);
+    fill('职责说明', '保存治理决定与依据');
+    const request = await commit();
+    expect(request).toMatchObject({
+      organization_id: 'core-au',
+      base_version: 12,
+      kind: 'appoint',
+      data: { principal_id: principal, name: '治理记录员', duty: '保存治理决定与依据' },
+    });
+  });
+
+  it('previews revocation from the selected authorization without exposing manual work controls', async () => {
+    mount();
+    const record = await screen.findByRole('heading', { name: '交接记录 · 记录人' });
+    fireEvent.click(within(record.closest('li')!).getByRole('button', { name: '撤销授权' }));
+    expect(screen.getByLabelText('授权')).toHaveValue('mandate-one');
+    fill('决定依据', '本次授权范围已结束');
+    const confirm = await preview();
+    expect(screen.getByText('该授权及其后代失效；已发出的尝试不能继续采用。其他独立工作的授权不因此改变。')).toBeVisible();
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      organization_id: 'core-au',
+      base_version: 12,
+      kind: 'revoke_mandate',
+      data: { mandate_id: 'mandate-one', reason: '本次授权范围已结束' },
+    });
+    expect(screen.queryByRole('button', { name: '创建内部工作' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '交接责任' })).not.toBeInTheDocument();
+  });
+
+  it('shows existing records and restricts appointment and revocation to current Core commands', async () => {
+    const read = governedAU();
+    read.access.commands = [];
+    mount(read);
+    expect(await screen.findByRole('heading', { name: '记录人' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: '交接记录 · 记录人' })).toBeVisible();
+    for (const name of ['登记责任成员', '修改职责', '撤销授权']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    }
+  });
+
   it('previews and adopts a single-principal exit procedure without activating business', async () => {
     mount(preparedAU());
     await open('采用本地治理');

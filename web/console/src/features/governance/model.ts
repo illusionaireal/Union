@@ -77,7 +77,10 @@ export function sameScope(
   );
 }
 export function available(read: CoreAURead, kind: GovernanceKind): boolean {
-  return isGovernedAU(read) ? read.access.commands.includes(kind) : kind === 'adopt_governance';
+  if (!isGovernedAU(read)) return kind === 'adopt_governance';
+  if (!read.au.charter.board_can_amend && (kind === 'amend_charter' || kind === 'configure_governance'))
+    return false;
+  return read.access.commands.includes(kind);
 }
 /** Non-content target identity keeps an unknown write local to its affected subject. */
 export function commandTarget(kind: GovernanceKind, data: GovernanceRequest['data']): string {
