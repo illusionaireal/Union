@@ -22,11 +22,11 @@ const metadata = (body = content, seq = 1, status = 'received') => ({
 });
 beforeEach(() => {
   state = fixture(); requests = []; receipts.clear(); vi.stubGlobal('crypto', webcrypto);
-  read = {protocol: 'core.work.v1', organization_id: 'core-au', version: 12,
+  read = {protocol: 'core.work.v1', organization_id: 'core-au', version: 12, charter_version: 1, policy_version: 1,
     access: Object.assign({principal_id: state.session.principal_id!, can_start: false, can_manage_results: false}, {can_append_input: true, can_read_inputs: true}),
     capabilities: {work_registration: true, execution: 'unavailable', autonomous_business: false}, works: [{
       id: 'work-original', title: '原长工作', goal: '研究原资料', status: 'running', version: 1, max_calls: 2,
-      materials_root: null, created_at: '', responsible: {member_id: 'member-one', name: '研究成员', binding_id: 'binding-one', duty: '研究'},
+      materials_root: null, created_at: '', responsible: {member_id: 'member-one', name: '研究成员', binding_id: 'binding-one', binding_version: 1, duty: '研究'},
       definition: {id: 'definition-one', version: 1, connection_id: 'connection-one', model: 'controlled-model', tools: []},
       mandate: {id: 'mandate-one', version: 1, actions: [], active: true}, attempt_ids: [], result_ids: [],
       tool_calls: [], attempts: [], steps: [], budget: {max_calls: 2, reserved: 2, used: 0},
@@ -181,11 +181,33 @@ it('does not restore input drafted under an earlier charter and policy', async (
   const first = mount('/au/core-au/work/work-original');
   await fill('旧章程草稿');
   first.view.unmount();
-  state.core.au.charter_version++;
-  state.core.au.policy_version++;
+  Object.assign(read, {charter_version: 2, policy_version: 2});
   mount('/au/core-au/work/work-original');
   expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
   expect(JSON.stringify(sessionStorage)).not.toContain('旧章程草稿');
+});
+
+it('clears input drafted before the Work read sees a revision when the AU read is stale', async () => {
+  mount('/au/core-au/work/work-original');
+  const submit = await fill('旧版待提交草稿');
+  Object.assign(read, {version: read.version + 1, charter_version: 2, policy_version: 2});
+  fireEvent.click(screen.getByRole('button', {name: '刷新工作资料依据'}));
+  await waitFor(() => expect(screen.getByLabelText('补充输入正文')).toHaveValue(''));
+  expect(submit).toBeDisabled();
+  expect(requests).toHaveLength(0);
+});
+
+it('clears input drafts when workspace session expiry unmounts the Work first', async () => {
+  const first = mount('/au/core-au/work/work-original');
+  await fill('过期会话草稿');
+  vi.mocked(api.session).mockRejectedValue(new ApiError('会话已失效', 401, 'not_authenticated'));
+  void first.client.invalidateQueries({queryKey: ['workspace']});
+  await waitFor(() => expect(screen.queryByLabelText('补充输入正文')).toBeNull());
+  expect(JSON.stringify(sessionStorage)).not.toContain('过期会话草稿');
+  first.view.unmount();
+  vi.mocked(api.session).mockResolvedValue(state.session);
+  mount('/au/core-au/work/work-original');
+  expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
 });
 
 it('forgets all scoped input drafts when the original Work read is forbidden', async () => {

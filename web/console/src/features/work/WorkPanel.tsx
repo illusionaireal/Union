@@ -14,9 +14,7 @@ import { accessLost, type WorkScope } from './useWorkCommand';
 import { forgetInputDrafts } from './useWorkDraft';
 import '../materials/materials.css';
 
-function Preparation({ scope, workId, charterVersion, policyVersion }: {
-  scope: WorkScope; workId?: string; charterVersion: number; policyVersion: number;
-}) {
+function Preparation({ scope, workId }: { scope: WorkScope; workId?: string }) {
   const [lost, setLost] = useState(false);
   const read = useQuery({
     queryKey: ['core-work', scope.organizationId, scope.principalId, scope.serviceInstance],
@@ -29,7 +27,7 @@ function Preparation({ scope, workId, charterVersion, policyVersion }: {
   const works = matches ? value!.works.filter(work => !workId || work.id === workId) : [];
   const denied = lost || accessLost(read.error) || (value != null && !matches);
   useEffect(() => {
-    if (denied) forgetInputDrafts(scope);
+    if (denied) forgetInputDrafts(scope.serviceInstance, scope.principalId, scope.organizationId);
   }, [denied, scope]);
   if (lost) return <p role="alert">工作读取权限已变化，请刷新组织后重开。</p>;
   return <section className="business-materials" aria-label="工作资料准备">
@@ -62,7 +60,7 @@ function Preparation({ scope, workId, charterVersion, policyVersion }: {
         {!work.intent && <WorkRecovery scope={scope} work={work} version={value.version} canManage={canManage} onAccessLost={() => setLost(true)} />}
         <WorkInputs
           scope={scope} work={work} version={value.version} canAppend={canAppend}
-          charterVersion={charterVersion} policyVersion={policyVersion}
+          charterVersion={value.charter_version} policyVersion={value.policy_version}
           canRead={value.access.can_read_inputs === true} onAccessLost={()=>setLost(true)} />
       </li>})}</ul>
     </>}
@@ -75,6 +73,5 @@ export function WorkPanel({ workId }: { workId?: string }) {
   const { core, session } = useWorkspace();
   if (!core || !session?.principal_id || !session.service_instance) return null;
   const scope = {organizationId: core.au.id, principalId: session.principal_id, serviceInstance: session.service_instance};
-  return <Preparation key={JSON.stringify([scope, workId])} scope={scope} workId={workId}
-    charterVersion={core.au.charter_version} policyVersion={core.au.policy_version} />;
+  return <Preparation key={JSON.stringify([scope, workId])} scope={scope} workId={workId} />;
 }

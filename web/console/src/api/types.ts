@@ -487,7 +487,7 @@ export interface CoreWorkItem {
   max_calls: number;
   materials_root: string | null;
   created_at: string;
-  responsible: { member_id: string; name: string; binding_id: string; duty: string };
+  responsible: { member_id: string; name: string; binding_id: string; binding_version?: number; duty: string };
   definition: { id: string; version: number; connection_id: string; model: string; tools: string[] };
   mandate: { id: string; version: number; actions: string[]; active: boolean };
   attempt_ids: string[];
@@ -518,6 +518,8 @@ export interface CoreWork {
   protocol: string;
   organization_id: string;
   version: number;
+  charter_version?: number;
+  policy_version?: number;
   access: { principal_id: string; can_start: boolean; can_manage_results?: boolean; can_append_input?: boolean; can_read_inputs?: boolean };
   works: CoreWorkItem[];
   ai_responsibilities?: CoreWorkResponsibility[];

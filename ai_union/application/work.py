@@ -60,6 +60,7 @@ class WorkService:
             for key in usage:
                 usage[key] += item["usage"][key]
         return {"protocol": rules.PROTOCOL, "organization_id": state["id"], "version": state["version"],
+                "charter_version": state["charter_version"], "policy_version": state["policy_version"],
                 "access": {"principal_id": principal, "can_start": can_start,
                            "can_append_input": input_rules.can_append(state, principal),
                            "can_read_inputs": input_rules.can_read(state, principal),

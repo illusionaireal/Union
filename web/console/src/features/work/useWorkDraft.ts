@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { WorkScope } from './useWorkCommand';
 
+const namespace = 'union-work-draft:';
 const storageKey = (scope: WorkScope, slot: string[]) =>
-  'union-work-draft:' + JSON.stringify([scope.serviceInstance, scope.principalId, scope.organizationId, ...slot]);
+  namespace + JSON.stringify([scope.serviceInstance, scope.principalId, scope.organizationId, ...slot]);
 
-export function forgetInputDrafts(scope: WorkScope) {
-  const prefix = storageKey(scope, ['input']).slice(0, -1) + ',';
+export function forgetInputDrafts(service?: string, principal?: string, organization?: string) {
   try {
     for (let index = sessionStorage.length - 1; index >= 0; index--) {
       const key = sessionStorage.key(index);
-      if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
+      if (!key?.startsWith(namespace)) continue;
+      const [storedService, storedPrincipal, storedAU, slot] = JSON.parse(key.slice(namespace.length));
+      if (slot === 'input' && (!service || service === storedService) && (!principal || principal === storedPrincipal) &&
+          (!organization || organization === storedAU)) sessionStorage.removeItem(key);
     }
   } catch { /* Storage can be disabled. */ }
 }

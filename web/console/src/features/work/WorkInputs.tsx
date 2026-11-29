@@ -83,11 +83,12 @@ function InputBody({scope, workId, input, canRead, onAccessLost}: {
 
 export function WorkInputs({scope, work, version, charterVersion, policyVersion, canAppend, canRead, onAccessLost}: {
   scope: WorkScope; work: CoreWorkItem; version: number; canAppend: boolean; canRead: boolean; onAccessLost: () => void;
-  charterVersion: number; policyVersion: number;
+  charterVersion?: number; policyVersion?: number;
 }) {
   const [note, setNote] = useState('');
   const feedbackId = useId();
   const command = useWorkCommand(scope, onAccessLost, {kind: 'append_work_input', workId: work.id});
+  canAppend = canAppend && Number.isInteger(charterVersion) && Number.isInteger(policyVersion) && Number.isInteger(work.responsible.binding_version);
   const draftScope = canAppend ? JSON.stringify([provenance(work), charterVersion, policyVersion, canRead]) : null;
   const {fields: {content, reason}, update, markSubmitted, clear} = useWorkDraft(scope, ['input', work.id], emptyInput, draftScope);
   const [previousDraftScope, setPreviousDraftScope] = useState(draftScope);
@@ -100,12 +101,15 @@ export function WorkInputs({scope, work, version, charterVersion, policyVersion,
     if (acceptedId) clear(acceptedId);
   }, [acceptedId, clear]);
   async function send() {
+    if (!canAppend) return;
     setNote('');
     if (!validText(content)) {setNote('输入须为有效 UTF-8 文本，不含 NUL 或孤立代理字符，最多 65536 字节；正文未截断。'); return;}
     if (!reason.trim() || reason.length > 10000) {setNote('请填写补充依据，最多 10000 字符。'); return;}
     await command.send({work_id: work.id, input_id: 'input-' + crypto.randomUUID().replaceAll('-', ''), content, reason}, version, async read => {
       const current = read.works.find(w => w.id === work.id);
-      if (!current || provenance(current) !== provenance(work) || !['pending', 'running', 'waiting'].includes(current.status))
+      if (!current || provenance(current) !== provenance(work) || read.charter_version !== charterVersion ||
+          read.policy_version !== policyVersion || (read.access.can_read_inputs === true) !== canRead ||
+          !['pending', 'running', 'waiting'].includes(current.status))
         throw new Error('原工作状态、责任或来源已变化，请刷新核对');
     }, markSubmitted);
   }
