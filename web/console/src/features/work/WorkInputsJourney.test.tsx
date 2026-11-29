@@ -51,8 +51,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 async function fill(body = content) {
-  await screen.findByRole('heading', {name: '原长工作'});
-  fireEvent.change(screen.getByLabelText('补充输入正文'), {target: {value: body}});
+  fireEvent.change(await screen.findByLabelText('补充输入正文'), {target: {value: body}});
   fireEvent.change(screen.getByLabelText('补充依据'), {target: {value: '补充来源'}});
   return screen.getByRole('button', {name: '收存补充输入'});
 }
@@ -208,6 +207,21 @@ it('clears input drafts when workspace session expiry unmounts the Work first', 
   vi.mocked(api.session).mockResolvedValue(state.session);
   mount('/au/core-au/work/work-original');
   expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
+});
+
+it('waits for a fresh Work read before restoring input drafts on navigation', async () => {
+  const first = mount('/au/core-au/work');
+  await fill('缓存中的旧正文');
+  first.client.getQueryCache().find({queryKey: ['core-work'], exact: false})!.gcTime = 60000;
+  Object.assign(read, {version: read.version + 1, charter_version: 2, policy_version: 2});
+  vi.mocked(api.coreWork).mockRejectedValueOnce(new ApiError('暂时无法读取当前版本', 503));
+  fireEvent.click(screen.getByRole('link', {name: '原长工作'}));
+  await screen.findByText(/暂时无法读取当前版本/);
+  expect(screen.queryByLabelText('补充输入正文')).toBeNull();
+  expect(JSON.stringify(sessionStorage)).toContain('缓存中的旧正文');
+  fireEvent.click(screen.getByRole('button', {name: '刷新工作资料依据'}));
+  expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
+  expect(JSON.stringify(sessionStorage)).not.toContain('缓存中的旧正文');
 });
 
 it('forgets all scoped input drafts when the original Work read is forbidden', async () => {

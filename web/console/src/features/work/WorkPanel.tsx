@@ -16,6 +16,7 @@ import '../materials/materials.css';
 
 function Preparation({ scope, workId }: { scope: WorkScope; workId?: string }) {
   const [lost, setLost] = useState(false);
+  const [confirmedInputRead, setConfirmedInputRead] = useState(false);
   const read = useQuery({
     queryKey: ['core-work', scope.organizationId, scope.principalId, scope.serviceInstance],
     queryFn: ({ signal }) => api.coreWork(scope.organizationId, signal), retry: false,
@@ -27,8 +28,11 @@ function Preparation({ scope, workId }: { scope: WorkScope; workId?: string }) {
   const works = matches ? value!.works.filter(work => !workId || work.id === workId) : [];
   const denied = lost || accessLost(read.error) || (value != null && !matches);
   useEffect(() => {
-    if (denied) forgetInputDrafts(scope.serviceInstance, scope.principalId, scope.organizationId);
-  }, [denied, scope]);
+    if (denied) {
+      forgetInputDrafts(scope.serviceInstance, scope.principalId, scope.organizationId);
+      setConfirmedInputRead(false);
+    } else if (matches && read.isSuccess && read.isFetchedAfterMount) setConfirmedInputRead(true);
+  }, [denied, matches, read.isSuccess, read.isFetchedAfterMount, scope]);
   if (lost) return <p role="alert">工作读取权限已变化，请刷新组织后重开。</p>;
   return <section className="business-materials" aria-label="工作资料准备">
     <h1>{workId ? '工作详情' : '工作'}</h1>
@@ -58,10 +62,11 @@ function Preparation({ scope, workId }: { scope: WorkScope; workId?: string }) {
         {!work.tool_calls.some(call => call.tool === 'read_document') && <p>尚无实际资料读取依据；保存绑定不等于已读取。</p>}
         <WorkStream item={work} scope={{...scope, workId: work.id}} />
         {!work.intent && <WorkRecovery scope={scope} work={work} version={value.version} canManage={canManage} onAccessLost={() => setLost(true)} />}
-        <WorkInputs
+        {confirmedInputRead ? <WorkInputs
           scope={scope} work={work} version={value.version} canAppend={canAppend}
           charterVersion={value.charter_version} policyVersion={value.policy_version}
-          canRead={value.access.can_read_inputs === true} onAccessLost={()=>setLost(true)} />
+          canRead={value.access.can_read_inputs === true} onAccessLost={()=>setLost(true)} /> :
+          <p role="status">核对当前工作后可继续补充输入。</p>}
       </li>})}</ul>
     </>}
     <button className="button secondary" disabled={read.isFetching} onClick={() => void read.refetch()}>刷新工作资料依据</button>
