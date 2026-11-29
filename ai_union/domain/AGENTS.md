@@ -33,8 +33,9 @@
   boundary, while historical usage remains factual after revocation.
 
 - S03 `work.py` owns V1 work responsibility rules: one goal, one AI Member,
-  one Agent Definition version, one binding and one root Mandate created
-  together under the active current governor. It rejects host paths, tools
+  one Agent Definition version, one binding and one root Mandate under the
+  active current governor. An existing active Member/Definition/binding may
+  serve multiple Works, each with its own Mandate. It rejects host paths, tools
   outside the effective charter, unknown connections and call caps beyond the
   AU plan. `read_document` additionally requires a registered materials
   reference, and stored work records keep that consistency. `invoke_tool`

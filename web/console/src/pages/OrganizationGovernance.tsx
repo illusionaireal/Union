@@ -8,6 +8,9 @@ export const governanceStatus = { prepared: '治理准备中', active: '本地�
 export function OrganizationGovernance({ read }: { read: GovernedAURead }) {
   const { au } = read;
   const governance = au.governance;
+  const runtime = au.work_runtime;
+  const bindings = Object.values(runtime?.bindings ?? {}).filter(binding => binding.active && !au.bindings[binding.id]);
+  const works = Object.values(runtime?.works ?? {}).filter(work => ['pending', 'running', 'waiting'].includes(work.status));
   return <>
     <Card title="组织目的" action={<GovernanceButton kind="set_goal" />}>
       <p className="au-text">{au.goal}</p>
@@ -29,6 +32,22 @@ export function OrganizationGovernance({ read }: { read: GovernedAURead }) {
       <div className="governance-actions"><GovernanceButton kind="activate_governance" primary /><GovernanceButton kind="renew_governance" /><GovernanceButton kind="acknowledge_recovery" /><GovernanceButton kind="accept_governance" /><GovernanceButton kind="recover_governance" /><GovernanceButton kind="configure_governance" /><GovernanceButton kind="nominate_governor" /><GovernanceButton kind="exit_governance" /></div>
     </Card>
     <Card title={`当前章程 · v${au.charter_version}`} action={<GovernanceButton kind="amend_charter" />}><p className="au-text">{au.charter.text}</p><p>修订须按当前规则采用，预览与保存输入不会自动生效。</p></Card>
-    <Card title="成员与责任"><p>当前有 {Object.values(au.bindings).filter(item => item.active).length} 项有效职责绑定。完整成员、AI 工作交接与权限说明仍在接通。</p></Card>
+    <Card title="成员与责任">
+      <p>当前有 {Object.values(au.bindings).filter(item => item.active).length} 项有效人工职责与 {bindings.length} 项有效 AI 任职。</p>
+      {works.length > 0 && <ul className="governance-records">{works.map(work => {
+        const binding = runtime?.bindings[work.responsible_binding_id];
+        const mandate = runtime?.mandates[work.mandate_id];
+        return <li key={work.id}>
+          <h3>{work.title}</h3>
+          <p>责任成员：{binding && (runtime?.members[binding.member_id]?.name ?? binding.member_id)} · {mandate?.active ? '授权有效' : '授权已撤销'}</p>
+          <div className="governance-actions">
+            {binding?.active && !au.bindings[binding.id] && bindings.some(other => other.id !== binding.id) &&
+              <GovernanceButton kind="handoff_responsibility" defaults={{from_binding_id: binding.id}}>交接 AI 工作</GovernanceButton>}
+            {mandate?.active && !au.mandates[mandate.id] &&
+              <GovernanceButton kind="revoke_mandate" defaults={{mandate_id: mandate.id}} />}
+          </div>
+        </li>;
+      })}</ul>}
+    </Card>
   </>;
 }

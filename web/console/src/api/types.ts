@@ -468,6 +468,7 @@ export interface WorkIntent {
   authorized_principal_id: string;
   attempt_id: string;
   reason: string;
+  can_resume?: boolean;
   decision?: (WorkIntentCandidate & { authorized_principal_id: string }) | null;
 }
 
@@ -500,12 +501,25 @@ export interface CoreWorkItem {
   delivered_result_id?: string | null;
 }
 
+export interface CoreWorkResponsibility {
+  member_id: string;
+  name: string;
+  binding_id: string;
+  binding_version: number;
+  definition_id: string;
+  definition_version: number;
+  connection_id: string;
+  connection_revision: number;
+  tools: string[];
+}
+
 export interface CoreWork {
   protocol: string;
   organization_id: string;
   version: number;
   access: { principal_id: string; can_start: boolean; can_manage_results?: boolean; can_append_input?: boolean; can_read_inputs?: boolean };
   works: CoreWorkItem[];
+  ai_responsibilities?: CoreWorkResponsibility[];
   capabilities: { work_registration: boolean; execution: string; autonomous_business: boolean };
 }
 

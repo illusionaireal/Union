@@ -18,6 +18,7 @@ class WorkEventsTests(WorkHttpChainTests):
     def setUp(self):
         super().setUp()
         self.remote_state = 'completed'
+        self.interrupted_has_result = False
         self.remote_authorized = True
         self.fault = None
         self.raw_events = None
@@ -50,8 +51,9 @@ class WorkEventsTests(WorkHttpChainTests):
                 'state': self.remote_state, 'action_authorized': self.remote_authorized,
                 'request_digest': wire_digest(
                     next(item[3] for item in reversed(ModeldDouble.seen) if item[0] == 'POST' and item[3]['id'] == request_id)),
-                'result': {'message': {'role': 'assistant', 'content': '结果'},
-                           'usage': {'input_tokens': 5, 'output_tokens': 2}},
+                'result': ({'message': {'role': 'assistant', 'content': '结果'},
+                            'usage': {'input_tokens': 5, 'output_tokens': 2}}
+                           if self.remote_state == 'completed' or self.interrupted_has_result else None),
             })
 
         self.patch_get = patch.object(ModeldDouble, 'do_GET', get)
@@ -192,6 +194,21 @@ class WorkEventsTests(WorkHttpChainTests):
         card = self.request('/api/v1/work?organization_id=' + self.au_id)[1]['works'][0]
         self.assertFalse(card['steps'][0]['can_observe'])
         self.assertEqual(card['budget']['used'], 1)
+
+    def test_interrupted_result_only_settles_original_usage(self):
+        self.prepare_work()
+        self.remote_state = 'interrupted'
+        self.remote_authorized = False
+        self.interrupted_has_result = True
+        status, _, _ = self.run_step()
+        self.assertEqual(status, 200)
+        work = self.request('/api/v1/work?organization_id=' + self.au_id)[1]['works'][0]
+        self.assertEqual(work['steps'][0]['status'], 'used')
+        self.assertEqual(work['budget']['reserved'], 0)
+        self.assertEqual(work['budget']['used'], 1)
+        self.assertEqual(work['tool_calls'], [])
+        self.assertEqual(work['results'], [])
+        self.assertEqual(len(self.model_posts()), 1)
 
     def test_text_bound_is_explicit_and_malformed_sequences_fail_closed(self):
         self.seeded()

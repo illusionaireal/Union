@@ -181,14 +181,14 @@ class ModelAccessService:
         return {k: request[k] for k in ("id", "organization_id", "base_version", "kind")} | {
             "actor_principal_id": principal, "created_at": now(), "status": "succeeded", "effect": "applied", "message": "模型操作已保存；执行结果另行显示"}
 
-    def mutate(self, au_id, principal, kind, callback):
+    def mutate(self, au_id, principal, kind, callback, *, data=None):
         """Internal factual transitions have no public command entry or extra authority."""
         with self.app.mutex, self.app.catalog() as accounts:
             directory, intent = self.app.governance.locate(au_id)
             with self.store.transaction(directory) as cx:
                 state = CoreAUStore.read_in(cx, au_id, creation=intent)["au"]
                 charter = state.pop("charter")
-                request = {"id": str(uuid.uuid4()), "organization_id": au_id, "base_version": state["version"], "kind": "model_fact:" + kind, "data": {}}
+                request = {"id": str(uuid.uuid4()), "organization_id": au_id, "base_version": state["version"], "kind": "model_fact:" + kind, "data": data or {}}
                 principals = {row[0] for row in accounts.execute("SELECT principal_id FROM owner_account")}
                 result = callback(state, charter, cx, principals)
                 state["version"] += 1
@@ -285,7 +285,7 @@ class ModelAccessService:
                     target.update(status="succeeded", message="连接已保存；尚未调用模型", diagnostic=None)
                 except Rejected as error:
                     target.update(status="rejected", message="原保存未采用：" + str(error))
-            self.mutate(au_id, principal, "connection_saved", adopt)
+            self.mutate(au_id, principal, "connection_saved", adopt, data={"connection_id": config["connection_id"]})
         except (ServiceError, Rejected, OSError, KeyError, ValueError, TypeError) as error:
             unknown = isinstance(error, (ServiceError, OSError)) and getattr(error, "status", None) not in (400, 401, 403, 404, 413, 422)
             details = failure(error.code, error.status) if isinstance(error, ServiceError) else failure(

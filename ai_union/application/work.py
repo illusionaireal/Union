@@ -64,7 +64,8 @@ class WorkService:
                            "can_append_input": input_rules.can_append(state, principal),
                            "can_read_inputs": input_rules.can_read(state, principal),
                            "can_manage_results": can_manage_results},
-                "works": works, "usage": usage, "cost_status": "unknown",
+                "works": works, "ai_responsibilities": list(rules.reusable_responsibilities(state)) if can_start else [],
+                "usage": usage, "cost_status": "unknown",
                 "capabilities": {"work_registration": True, "execution": "not_started",
                                  "autonomous_business": False}}
 
@@ -115,7 +116,7 @@ class WorkService:
         except (Rejected, TypeError, ValueError) as error:
             raise CoreError("invalid_request", str(error)) from error
         grant = None
-        if request['kind'] in ('start_work_intent', 'decide_work_intent'):
+        if request['kind'] in ('start_work_intent', 'decide_work_intent', 'resume_work_intent'):
             previous, grant = work_intent.command_grant(self, token, request, principal)
             if previous is not None:
                 return previous
@@ -163,10 +164,13 @@ class WorkService:
                     if kind == 'start_work_intent':
                         receipt.update(work_intent.accept(self, cx, local, charter, request, principal, grant))
                     elif kind == 'decide_work_intent':
-                        receipt.update(work_intent.decide(self, cx, local, data, principal, grant))
+                        receipt.update(work_intent.decide(self, cx, local, charter, data, principal, grant))
                     elif kind == 'stop_work_intent':
                         receipt.update(work_intent.stop(local, data))
+                    elif kind == 'resume_work_intent':
+                        receipt.update(work_intent.reapprove(self, cx, local, charter, request, principal, grant))
                     elif request["kind"] == "invoke_tool":
+                        require(data['tool'] in charter['allowed_tools'], '工具不在当前有效章程允许的范围内')
                         receipt.update(self.invoke(local, request["data"], cx))
                         receipt["message"] = "已按该工作的有效授权调用只读资料工具并留存回执；未调用模型"
                     elif request["kind"] == "submit_result":
@@ -222,7 +226,10 @@ class WorkService:
                     receipt.update(status="rejected", effect="none", message=str(error))
                 cx.execute("RELEASE work_command")
                 receipt["version"] = state["version"]
-                self.store.save(cx, state, charter, request, receipt, state["policy_version"], changed=changed)
+                stored = receipt
+                if receipt.get('tool_call', {}).get('material_id') and 'text' in receipt.get('result', {}):
+                    stored = receipt | {'result': {key: value for key, value in receipt['result'].items() if key != 'text'}}
+                self.store.save(cx, state, charter, request, stored, state["policy_version"], changed=changed)
         if request["kind"] == "recover_work" and receipt["status"] == "succeeded":
             from .work_recovery import resume
             resume(self, token, directory, intent, request["data"]["work_id"], request["data"]["attempt_id"],
@@ -254,7 +261,7 @@ class WorkService:
             observation = {"cancel_accepted": accepted, "message": note}
             directory, intent = self.app.governance.locate(request["organization_id"])
             receipt = self.store.record_delivery(directory, request["id"], principal, observation)
-        if request['kind'] in ('start_work_intent', 'stop_work_intent') and receipt['status'] == 'succeeded':
+        if request['kind'] in ('start_work_intent', 'stop_work_intent', 'resume_work_intent') and receipt['status'] == 'succeeded':
             work_intent.wake(self, request['organization_id'], receipt['work_id'])
         return receipt
 
@@ -301,10 +308,9 @@ class WorkService:
         else:
             text_value, digest, size = source.read(data["arguments"]["path"])
             detail = {"sha256": digest, "bytes": size}
-            # Imported business text stays in its private content owner. A
-            # durable issuer receipt proves the read without redisclosing it.
-            result = detail if source.item is not None else {"text": text_value, **detail}
-        entry = rules.record_tool_call(work, data["tool"], data["arguments"], detail | source.provenance(), attempt["id"])
+            result = {"text": text_value, **detail}
+        entry = rules.record_tool_call(work, data["tool"], data["arguments"],
+                                       detail | source.provenance(data['arguments'].get('path')), attempt["id"])
         return {"tool_call": entry, "result": result}
 
     def result_content(self, token, au_id, result_id, work_id=None):
@@ -442,7 +448,8 @@ class WorkService:
                 rules.effective(state, {row[0] for row in accounts.execute("SELECT principal_id FROM owner_account")})
                 self.require_host()
                 current_plan = dispatch.complete_plan(self, cx, state, request)
-                require(current_plan['connection'] == plan['connection'], '模型连接在建立通道后变化；未派发')
+                require(dispatch.connection_scope(current_plan['connection']) == dispatch.connection_scope(plan['connection']),
+                        '模型连接在建立通道后变化；未派发')
                 plan = current_plan
                 reservation = dispatch.prepare(self.store, cx, state, request, principal, plan, self.app.instance, transport,
                                                loop=internal_loop)
@@ -559,7 +566,7 @@ class WorkService:
                     remaining = work["max_calls"] - rules.budget(work)["reserved"] - rules.budget(work)["used"]
                     require(remaining > 0, "该工作的调用上限已用尽")
                     loop = {"command_id": request["id"], "command_sha256": dispatch.request_digest(request),
-                            "principal_id": principal, "turn_cap": min(3, remaining),
+                            "principal_id": principal, "turn_cap": min(16, remaining),
                             "first_version": current["version"] + 1, "bind_children": True}
                     running = [a for a in work.get("attempts", []) if a["status"] == "running"]
                     if len(running) == 1:
@@ -737,6 +744,8 @@ class WorkService:
                 charter = state.pop("charter")
                 step = dispatch.find(state, request, principal)
                 require(step is not None, "缺少原调用预约")
+                if step['status'] not in ('reserved', 'unknown'):
+                    return dispatch.pending(request, principal, state, step)
                 from .work_recovery import _fence, WorkExecutionFenced
                 if expected_owner is None and step.get("execution_sha256"):
                     from ..adapters.work_execution_store import WorkExecutionStore
