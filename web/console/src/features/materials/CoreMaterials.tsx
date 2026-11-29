@@ -12,6 +12,8 @@ import './materials.css';
 
 type Draft = { name: string; content: string; source: 'file' | 'paste'; reason: string };
 type Preview = Draft & { id: string; sha256: string; bytes: number; version: number };
+const extensions = '.txt,.md,.json,.csv,.yaml,.yml,.py,.ts';
+const textName = /^[^/\\:\x00-\x1f]+\.(txt|md|json|csv|ya?ml|py|ts)$/i;
 const digest = async (content: string) => Array.from(new Uint8Array(await crypto.subtle.digest(
   'SHA-256', new TextEncoder().encode(content)))).map(x => x.toString(16).padStart(2, '0')).join('');
 
@@ -32,20 +34,20 @@ function MaterialImport({ scope, read, onClose, onAccessLost }: {
     const attempt = ++generation.current;
     setPreview(undefined);
     try {
-      if (!/\.(txt|md)$/i.test(file.name) || file.size > 65536) throw new Error('请选择不超过 64 KiB 的 .txt 或 .md UTF-8 文本');
+      if (!textName.test(file.name) || file.size > read.limits.bytes_per_material) throw new Error('文件格式或大小不符合资料限制');
       const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
       if (!alive.current || attempt !== generation.current) return;
       edit({ name: file.name, content, source: 'file' });
-    } catch { if (alive.current && attempt === generation.current) setNote('文件不可导入，请选择不超过 64 KiB 的 .txt 或 .md UTF-8 文本'); }
+    } catch { if (alive.current && attempt === generation.current) setNote(`文件不可导入；请选择 ${extensions} 格式的 UTF-8 文本，最多 ${read.limits.bytes_per_material} 字节`); }
   }
   async function prepare() {
     setPreparing(true); setNote('');
     const attempt = generation.current;
     try {
       const bytes = new TextEncoder().encode(draft.content).length;
-      if (!draft.content.trim() || draft.content.includes('\0') || bytes > 65536 ||
-          !draft.reason.trim() || draft.name.length > 120 || !/^[^/\\:\x00-\x1f]+\.(txt|md)$/i.test(draft.name))
-        throw new Error('请填写非空文本、有效 .txt/.md 名称和授权依据；正文最多 64 KiB');
+      if (!draft.content.trim() || draft.content.includes('\0') || bytes > read.limits.bytes_per_material ||
+          !draft.reason.trim() || draft.name.length > 120 || !textName.test(draft.name))
+        throw new Error(`请填写非空文本、有效文件名和授权依据；正文最多 ${read.limits.bytes_per_material} 字节`);
       await command.verifyScope();
       const fresh = checkMaterials(await api.coreMaterials(scope.organizationId), scope);
       if (!fresh.access.can_manage || fresh.version !== read.version) throw new Error('资料许可或组织版本已变化，请关闭后刷新核对；输入暂时保留');
@@ -72,7 +74,7 @@ function MaterialImport({ scope, read, onClose, onAccessLost }: {
         command.another(); setPreview(undefined);
       }}>修改后再次预览</button>}
     </div> : <>
-      <label className="operation-field">选择 UTF-8 文本文件<input type="file" accept=".txt,.md" onChange={e => void selectFile(e.target.files?.[0])} /></label>
+      <label className="operation-field">选择 UTF-8 文本文件<input type="file" accept={extensions} onChange={e => void selectFile(e.target.files?.[0])} /></label>
       <label className="operation-field">资料名称<input maxLength={120} value={draft.name} onChange={e => edit({ name: e.target.value })} /></label>
       <label className="operation-field" htmlFor="business-material-body">业务资料正文</label>
       <textarea id="business-material-body" rows={7} value={draft.content} onChange={e => edit({ content: e.target.value, source: 'paste' })} />
@@ -90,7 +92,7 @@ function MaterialImport({ scope, read, onClose, onAccessLost }: {
       </div> : <button className="button primary" disabled={preparing || command.blocked} onClick={() => void prepare()}>预览资料与授权</button>}
     </>}
     {(note || (!command.reference && command.note)) && <p role="alert">{note || command.note}</p>}
-    <p className="form-note">每份最多 64 KiB，共 16 份、总计 1 MiB；已撤销历史保留。未提交内容只在当前窗口内，关闭即丢弃。</p>
+    <p className="form-note">每份最多 {read.limits.bytes_per_material / 1024} KiB，共 {read.limits.materials} 份、总计 {read.limits.total_bytes / 1048576} MiB；已撤销历史保留。未提交内容只在当前窗口内，关闭即丢弃。</p>
     <button className="button secondary" onClick={onClose}>返回资料列表</button>
   </Dialog>;
 }

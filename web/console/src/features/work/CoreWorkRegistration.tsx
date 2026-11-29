@@ -4,16 +4,18 @@ import { api } from '../../api/client';
 import { useWorkCommand, WorkScopeLost, type WorkScope } from './useWorkCommand';
 import { MaterialPicker } from '../materials/MaterialPicker';
 import { checkMaterials, useMaterials } from '../materials/useMaterials';
-import type { BusinessMaterial, WorkDeliveryMode } from '../../api/types';
+import type { BusinessMaterial, CoreWorkResponsibility, WorkDeliveryMode } from '../../api/types';
 
 export function CoreWorkRegistration({
   scope,
   canStart,
+  responsibilities = [],
   onAccessLost,
   durableIntent = false,
 }: {
   scope: WorkScope;
   canStart: boolean;
+  responsibilities?: CoreWorkResponsibility[];
   onAccessLost: () => void;
   durableIntent?: boolean;
 }) {
@@ -31,12 +33,20 @@ export function CoreWorkRegistration({
   const [member, setMember] = useState('AI 助手'),
     [materials, setMaterials] = useState<BusinessMaterial | null>(null);
   const materialRead = useMaterials(scope);
+  const [additional, setAdditional] = useState<BusinessMaterial[]>([]);
   const selectedMaterial = !materialRead.error ? materialRead.data?.materials.find(item =>
     item.id === materials?.id && item.version === materials.version && item.sha256 === materials.sha256 && item.read_allowed) : undefined;
   const [maxCalls, setMaxCalls] = useState('2');
   const [tools, setTools] = useState(['read_document']);
+  const [bindingId, setBindingId] = useState<string>();
   const modelRead = models.data;
   const connection = modelRead?.connections.find((c) => c.is_default && c.enabled);
+  const available = responsibilities.filter(item => item.connection_id === connection?.id && item.connection_revision === connection?.revision);
+  const selectedBindingId = bindingId ?? available[0]?.binding_id ?? '';
+  const responsible = available.find(item => item.binding_id === selectedBindingId);
+  const selectedTools = responsible?.tools ?? tools;
+  const extraOptions = materialRead.data?.materials.filter(item => item.read_allowed && item.id !== selectedMaterial?.id) ?? [];
+  const extraCurrent = additional.every(item => extraOptions.some(option => option.id === item.id && option.version === item.version && option.sha256 === item.sha256));
   const matches =
     modelRead?.protocol === 'core.models.v1' &&
     modelRead.organization_id === scope.organizationId &&
@@ -51,9 +61,10 @@ export function CoreWorkRegistration({
     modelRead.document_read_allowed &&
     title.trim() &&
     goal.trim() &&
-    member.trim() &&
+    (selectedBindingId ? responsible : member.trim()) &&
     selectedMaterial &&
-    tools.length &&
+    extraCurrent &&
+    selectedTools.length &&
     Number.isInteger(calls) &&
     calls > 0 &&
     calls <= Math.min(10000, modelRead.resources.plan_max_calls);
@@ -64,25 +75,30 @@ export function CoreWorkRegistration({
       work_id: workId,
       title,
       goal,
-      member_name: member,
-      member_id: workId + '-member',
-      binding_id: workId + '-binding',
-      mandate_id: workId + '-mandate',
-      definition_id: workId + '-definition',
+      member_name: responsible?.name ?? member,
+      member_id: responsible?.member_id ?? 'member-' + crypto.randomUUID(),
+      binding_id: responsible?.binding_id ?? 'binding-' + crypto.randomUUID(),
+      mandate_id: 'mandate-' + crypto.randomUUID(),
+      definition_id: responsible?.definition_id ?? 'definition-' + crypto.randomUUID(),
+      ...(responsible ? {expected_binding_version: responsible.binding_version, expected_definition_version: responsible.definition_version} : {}),
       connection_id: connection.id,
       expected_revision: connection.revision,
       materials_root: selectedMaterial.id,
       material_version: selectedMaterial.version,
+      ...(additional.length ? {additional_materials: additional.map(item => ({id: item.id, version: item.version}))} : {}),
       max_calls: calls,
-      tools: [...tools],
+      tools: [...selectedTools],
       ...(durableIntent ? { constraints, delivery_mode: deliveryMode } : {}),
       reason: durableIntent ? '用户批准这项工作的目标、责任、调用预算与交付方式' : '用户在核心任务页登记目标、责任与有限预算',
     };
     await command.send(data, modelRead.version, async (read) => {
+      if (responsible && !read.ai_responsibilities?.some(item => item.binding_id === responsible.binding_id &&
+          item.binding_version === responsible.binding_version && item.member_id === responsible.member_id &&
+          item.definition_id === responsible.definition_id && item.definition_version === responsible.definition_version))
+        throw new Error('负责成员或任职版本已变化，请刷新核对后提交');
       const freshMaterials = checkMaterials(await api.coreMaterials(scope.organizationId), scope);
-      const currentMaterial = freshMaterials.materials.find(item => item.id === selectedMaterial.id);
-      if (freshMaterials.version !== read.version || !currentMaterial?.read_allowed ||
-          currentMaterial.version !== selectedMaterial.version || currentMaterial.sha256 !== selectedMaterial.sha256)
+      if (freshMaterials.version !== read.version || ![selectedMaterial, ...additional].every(chosen =>
+          freshMaterials.materials.some(item => item.id === chosen.id && item.read_allowed && item.version === chosen.version && item.sha256 === chosen.sha256)))
         throw new Error('资料许可或版本已变化，请重新选择后提交');
       const fresh = await api.coreModels(scope.organizationId);
       const selected = fresh.connections.find((c) => c.id === connection.id);
@@ -132,6 +148,8 @@ export function CoreWorkRegistration({
                   setConstraints('');
                   setDeliveryMode('automatic_text');
                   setMaterials(null);
+                  setAdditional([]);
+                  setBindingId(undefined);
                 }
                 void models.refetch();
               }}
@@ -169,11 +187,29 @@ export function CoreWorkRegistration({
               约束（选填）
               <textarea maxLength={4096} value={constraints} onChange={(e) => setConstraints(e.target.value)} />
             </label>}
-            <label>
+            {!!available.length && <label>负责 AI 成员
+              <select value={selectedBindingId} onChange={event => setBindingId(event.target.value)}>
+                {available.map(item => <option key={item.binding_id} value={item.binding_id}>{item.name}</option>)}
+                <option value="">新建 AI 成员</option>
+              </select>
+            </label>}
+            {!selectedBindingId && <label>
               负责 AI 成员名称
               <input maxLength={200} value={member} onChange={(e) => setMember(e.target.value)} />
-            </label>
-            <MaterialPicker scope={scope} value={materials} onChange={setMaterials} />
+            </label>}
+            <MaterialPicker scope={scope} value={materials} onChange={item => {
+              setMaterials(item);
+              setAdditional(values => values.filter(value => value.id !== item?.id));
+            }} />
+            {!!selectedMaterial && !!(extraOptions.length || additional.length) && <fieldset>
+              <legend>其他已授权业务资料</legend>
+              {extraOptions.map(item => <label key={item.id}>
+                <input type="checkbox" checked={additional.some(value => value.id === item.id && value.version === item.version)}
+                  onChange={event => setAdditional(values => event.target.checked ? [...values.filter(value => value.id !== item.id), item] : values.filter(value => value.id !== item.id))} />
+                {item.name}
+              </label>)}
+              {!extraCurrent && <button type="button" onClick={() => setAdditional([])}>清除已失效的资料选择</button>}
+            </fieldset>}
             <label>
               调用上限
               <input
@@ -191,7 +227,8 @@ export function CoreWorkRegistration({
                 <label key={tool}>
                   <input
                     type="checkbox"
-                    checked={tools.includes(tool)}
+                    checked={selectedTools.includes(tool)}
+                    disabled={!!responsible}
                     onChange={() =>
                       setTools((list) =>
                         list.includes(tool) ? list.filter((t) => t !== tool) : [...list, tool],

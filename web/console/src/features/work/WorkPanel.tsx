@@ -238,7 +238,7 @@ export function WorkPanel({ organizationId, readOnly = false, principalId, servi
     <Card title="AI 工作（V1）" action={refreshAction}>
       {readOnly && allowRegistration && principalId && serviceInstance && <CoreWorkRegistration
         key={`${serviceInstance}:${principalId}:${organizationId}:registration`}
-        scope={{principalId, serviceInstance, organizationId}} canStart={data.access.can_start}
+        scope={{principalId, serviceInstance, organizationId}} canStart={data.access.can_start} responsibilities={data.ai_responsibilities}
         onAccessLost={() => setAccessLost(true)} />}
       {readOnly && <p className="form-note">{allowExecution ? '运行已登记的工作；准备本轮执行不调用模型，运行会使用已授权的模型与调用预算。' : '查看已保存的执行记录与成果；本页暂不提供运行操作。'}</p>}
       {!readOnly && data.access.can_start && <StartWorkForm organizationId={organizationId} send={send} busy={busy} />}

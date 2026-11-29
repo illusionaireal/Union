@@ -40,9 +40,11 @@ function IntentActions({ scope, work, intent, version, canManage, onAccessLost }
   const identifiers = { workId: work.id, intentId: intent.id };
   const approve = useWorkCommand(scope, onAccessLost, { kind: 'decide_work_intent', ...identifiers });
   const stop = useWorkCommand(scope, onAccessLost, { kind: 'stop_work_intent', ...identifiers });
+  const resume = useWorkCommand(scope, onAccessLost, { kind: 'resume_work_intent', ...identifiers });
   const candidate = canManage ? eligibleCandidate(work, scope.principalId) : undefined;
   const stopAllowed = canManage && canStop(intent);
-  const busy = approve.sending || approve.checking || stop.sending || stop.checking;
+  const resumeAllowed = canManage && intent.can_resume === true;
+  const busy = approve.sending || approve.checking || stop.sending || stop.checking || resume.sending || resume.checking;
   const sameIntent = (row: CoreWorkItem) => row.id === work.id && row.intent?.id === intent.id;
 
   async function decide() {
@@ -69,6 +71,14 @@ function IntentActions({ scope, work, intent, version, canManage, onAccessLost }
       });
   }
 
+  async function resumeWork() {
+    if (busy || !resumeAllowed) return;
+    await resume.send({ work_id: work.id, intent_id: intent.id, reason: '治理者批准接收者按原资料和剩余预算续作' },
+      version, async read => {
+        if (!read.works.find(sameIntent)?.intent?.can_resume) throw new Error('续作条件已变化，请刷新核对。');
+      });
+  }
+
   return <>
     {candidate && !approve.reference && <div>
       <p>待决定成果：{candidate.result.title} · 版本 {candidate.result.seq} · 覆盖输入至序号 {candidate.decision.input_cursor}</p>
@@ -81,6 +91,12 @@ function IntentActions({ scope, work, intent, version, canManage, onAccessLost }
     {intent.status === 'awaiting_decision' && intent.decision &&
       (!canManage || intent.decision.authorized_principal_id !== scope.principalId) &&
       <p>当前身份不能批准此候选，等待有权治理者处理。</p>}
+    {resumeAllowed && !resume.reference && <div>
+      <p>原请求已核对。续作只使用原资料范围和剩余调用预算，不采用旧责任的候选。</p>
+      <button className="button primary" type="button" disabled={busy || resume.blocked} onClick={() => void resumeWork()}>
+        批准接收者续作
+      </button>
+    </div>}
     {stopAllowed && !stop.reference && <div>
       <p>停止后续推进。已派发而结果未知的请求会保留待核对。</p>
       <button className="button secondary" type="button" disabled={busy || stop.blocked} onClick={() => void stopWork()}>
@@ -89,6 +105,7 @@ function IntentActions({ scope, work, intent, version, canManage, onAccessLost }
     </div>}
     <ActionReceipt command={approve} label="批准交付" retry={!!candidate} busy={busy} />
     <ActionReceipt command={stop} label="停止工作" retry={stopAllowed} busy={busy} />
+    <ActionReceipt command={resume} label="续作" retry={resumeAllowed} busy={busy} />
   </>;
 }
 

@@ -15,6 +15,7 @@ work_data = work_support.work_data
 
 class BusinessMaterialsTests(ModelAccessCase):
     adopt_default = work_support.CoreWorkTests.adopt_default
+    allow_listing = work_support.CoreWorkTests.allow_listing
     work_command = work_support.CoreWorkTests.work_command
     work = work_support.CoreWorkTests.work
     works = work_support.CoreWorkTests.works
@@ -73,7 +74,7 @@ class BusinessMaterialsTests(ModelAccessCase):
             'work_id': 'work-overview', 'tool': 'read_document', 'arguments': {'path': material['name']}})
         self.assertEqual(status, 200, value)
         self.assertEqual(value['receipt']['status'], 'succeeded', value)
-        self.assertNotIn('text', value['receipt']['result'])
+        self.assertEqual(value['receipt']['result']['text'], '项目由三个模块组成。\n')
         self.assertEqual(value['receipt']['result']['sha256'], material['sha256'])
         self.assertEqual(value['receipt']['result']['bytes'], material['bytes'])
         self.assertEqual(value['receipt']['tool_call']['material_id'], material['id'])
@@ -102,8 +103,38 @@ class BusinessMaterialsTests(ModelAccessCase):
         ):
             self.assertEqual(status, 200, response)
             self.assertNotIn('text', response['receipt']['result'])
-            self.assertEqual(response['receipt'], read['receipt'])
+            self.assertEqual(response['receipt'], read['receipt'] | {'result': {
+                key: item for key, item in read['receipt']['result'].items() if key != 'text'}})
         self.assertEqual(len(self.works()['works'][0]['tool_calls']), 1)
+
+    def test_work_lists_and_reads_two_bound_materials_but_not_an_unrelated_import(self):
+        self.saved()
+        self.adopt_default()
+        self.allow_listing()
+        first, _ = self.imported()
+        content = 'x' * (512 * 1024)
+        status, second, _ = self.material(content, 'second.csv')
+        self.assertEqual(status, 200, second)
+        second = second['receipt']['material']
+        _, third, _ = self.material('unrelated', 'third.json')
+        third = third['receipt']['material']
+        data = work_data(materials_root=first['id'], material_version=1,
+                         additional_materials=[{'id': second['id'], 'version': 1}],
+                         tools=['list_documents', 'read_document'])
+        _, registered, _ = self.work(data=data)
+        self.assertEqual(registered['receipt']['status'], 'succeeded', registered)
+        self.start_attempt()
+        _, listed, _ = self.work_command(self.au_id, 'invoke_tool', {
+            'work_id': data['work_id'], 'tool': 'list_documents', 'arguments': {}})
+        self.assertEqual(listed['receipt']['result']['documents'], sorted([first['name'], second['name']]))
+        for item, expected in ((first, '项目由三个模块组成。\n'), (second, content), (third, None)):
+            _, read, _ = self.work_command(self.au_id, 'invoke_tool', {
+                'work_id': data['work_id'], 'tool': 'read_document', 'arguments': {'path': item['name']}})
+            if expected is None:
+                self.assertEqual(read['receipt']['status'], 'rejected', read)
+            else:
+                self.assertEqual(read['receipt']['result']['text'], expected)
+                self.assertEqual(read['receipt']['tool_call']['material_id'], item['id'])
 
     def test_revoke_rejects_later_read_and_keeps_original_work_and_body(self):
         self.saved()
@@ -163,7 +194,7 @@ class BusinessMaterialsTests(ModelAccessCase):
 
     def test_limits_and_bad_names_reject_without_creating_content_or_authority(self):
         before = self.dump()
-        for content, name in [('a' * 65537, 'large.txt'), ('a\x00b', 'binary.txt'), ('', 'empty.txt'),
+        for content, name in [('a' * (512 * 1024 + 1), 'large.txt'), ('a\x00b', 'binary.txt'), ('', 'empty.txt'),
                               ('a', '../secret.txt'), ('a', 'image.png')]:
             status, value, _ = self.material(content, name)
             self.assertEqual(status, 400, value)
