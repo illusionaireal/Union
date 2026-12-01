@@ -412,6 +412,25 @@ class WorkRecoveryTests(WorkDispatchTests):
         self.assertEqual(json.loads(tools[0]["content"])["step_ref"], original["tool_calls"][0]["step_ref"])
         self.assertEqual(self.request("/api/v1/work/commands", recovery_request)[1]["receipt"], value["receipt"])
 
+    def test_handoff_interrupted_request_settles_retained_usage_without_adopting(self):
+        request = self.arrange()
+        client = self.wire()
+        original = client.request
+        client.request = lambda rid, au: original(rid, au) | {"state": "interrupted"}
+        client.crash_post = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.app.work.run_step(self.token, request)
+        step_ref = self.card()["steps"][0]["step_ref"]
+        self.stop(); self.start()
+        self.wire(client)
+        status, value, _ = self.work_command(self.au_id, "reconcile_step", {
+            "work_id": "work-overview", "step_id": step_ref, "status": "used", "reason": "核对原请求用量"})
+        self.assertEqual(status, 200, value)
+        step = self.card()["steps"][0]
+        self.assertEqual((step["status"], step["usage"]), ("used", {"input_tokens": 13, "output_tokens": 6}))
+        self.assertEqual(self.card().get("results", []), [], "an interrupted call never adopts its old body")
+        self.assertEqual(len(client.posts), 1)
+
 
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(WorkRecoveryTests(name) for name in WorkRecoveryTests.__dict__
