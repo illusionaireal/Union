@@ -186,6 +186,19 @@ it('does not restore input drafted under an earlier charter and policy', async (
   expect(JSON.stringify(sessionStorage)).not.toContain('旧章程草稿');
 });
 
+it.each([2, undefined])('does not restore an input draft when the current Work binding version is %s', async bindingVersion => {
+  const first = mount('/au/core-au/work/work-original');
+  await fill('原任职草稿');
+  first.view.unmount();
+
+  read.works[0].responsible.binding_version = bindingVersion;
+  mount('/au/core-au/work/work-original');
+
+  expect(await screen.findByText('研究原资料')).toBeVisible();
+  expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
+  expect(requests).toHaveLength(0);
+});
+
 it('clears input drafted before the Work read sees a revision when the AU read is stale', async () => {
   mount('/au/core-au/work/work-original');
   const submit = await fill('旧版待提交草稿');

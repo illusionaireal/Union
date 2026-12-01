@@ -8,6 +8,7 @@ import { checkMaterials, useMaterials } from '../materials/useMaterials';
 import type { BusinessMaterial, CoreWorkResponsibility, WorkDeliveryMode } from '../../api/types';
 
 const emptyGoal = {title: '', goal: '', constraints: ''};
+type GoalDraft = typeof emptyGoal & {deliveryMode?: WorkDeliveryMode};
 
 export function CoreWorkRegistration({
   scope,
@@ -28,12 +29,12 @@ export function CoreWorkRegistration({
     queryFn: ({ signal }) => api.coreModels(scope.organizationId, signal),
     enabled: canStart,
   });
-  const {fields: editedGoal, update: updateGoal, clear: clearGoal, markSubmitted} = useWorkDraft(scope, ['goal'], emptyGoal, '', durableIntent);
+  const {fields: editedGoal, update: updateGoal, clear: clearGoal, markSubmitted} = useWorkDraft<GoalDraft>(scope, ['goal'], emptyGoal, '', durableIntent);
   const acceptedId = durableIntent && command.reference?.resolved && command.reference.outcome === 'succeeded' ? command.reference.id : undefined;
   useEffect(() => {
     if (acceptedId) clearGoal(acceptedId);
   }, [acceptedId, clearGoal]);
-  const [deliveryMode, setDeliveryMode] = useState<WorkDeliveryMode>('automatic_text');
+  const deliveryMode = editedGoal.deliveryMode === 'governor_review' ? 'governor_review' : 'automatic_text';
   const deliveryModeId = useId();
   const [member, setMember] = useState('AI 助手'),
     [materials, setMaterials] = useState<BusinessMaterial | null>(null);
@@ -149,7 +150,6 @@ export function CoreWorkRegistration({
                 command.another();
                 if (!durableIntent || command.reference?.outcome === 'succeeded') {
                   if (!durableIntent) clearGoal();
-                  setDeliveryMode('automatic_text');
                   setMaterials(null);
                   setAdditional([]);
                   setBindingId(undefined);
@@ -244,7 +244,7 @@ export function CoreWorkRegistration({
             </fieldset>
             {durableIntent && <>
               <label htmlFor={deliveryModeId}>交付方式</label>
-              <select id={deliveryModeId} value={deliveryMode} onChange={e => setDeliveryMode(e.target.value === 'governor_review' ? 'governor_review' : 'automatic_text')}>
+              <select id={deliveryModeId} value={deliveryMode} onChange={e => updateGoal({deliveryMode: e.target.value === 'governor_review' ? 'governor_review' : 'automatic_text'})}>
                 <option value="automatic_text">自动交付文本</option>
                 <option value="governor_review">由治理者审查后交付</option>
               </select>
