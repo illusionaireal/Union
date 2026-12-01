@@ -140,10 +140,11 @@ it('blocks an oversized UTF-8 start envelope before saving an original ID and ke
   expect(Object.keys(sessionStorage).filter(key => key.startsWith('union-work-command:'))).toHaveLength(0);
 });
 
-it('restores an unsubmitted work title, goal and constraints after reloading the same scope', async () => {
+it('restores the work draft and submits the selected delivery mode only after explicit confirmation', async () => {
   const opened = mountNormal();
   await fill();
   fireEvent.change(screen.getByLabelText('约束（选填）'), {target: {value: '只使用本组织的资料'}});
+  fireEvent.change(screen.getByLabelText('交付方式'), {target: {value: 'governor_review'}});
   opened.unmount();
   mountNormal();
   fireEvent.click(await screen.findByText('提出工作目标'));
@@ -151,11 +152,39 @@ it('restores an unsubmitted work title, goal and constraints after reloading the
   expect(screen.getByLabelText('目标')).toHaveValue('私有目标正文');
   expect(screen.getByLabelText('约束（选填）')).toHaveValue('只使用本组织的资料');
   expect(api.coreWorkCommand).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('交付方式')).toHaveValue('governor_review');
+  await screen.findByRole('option', {name: '授权资料.md · 版本 1'});
+  fireEvent.change(screen.getByLabelText('选择业务资料'), {target: {value: `material-${'a'.repeat(32)}:1`}});
+  const start = screen.getByRole('button', {name: '开始工作'});
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  await screen.findByText('意图已接受');
+  expect(api.coreWorkCommand).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(api.coreWorkCommand).mock.calls[0][0].data).toMatchObject({delivery_mode: 'governor_review'});
+  fireEvent.click(screen.getByRole('button', {name: '提出另一项工作'}));
+  expect(screen.getByLabelText('目标')).toHaveValue('');
+  expect(screen.getByLabelText('交付方式')).toHaveValue('automatic_text');
+});
+
+it('restores the fields of an older work draft that has no delivery mode', async () => {
+  const key = 'union-work-draft:' + JSON.stringify(['s1', 'p1', 'au-1', 'goal']);
+  sessionStorage.setItem(key, JSON.stringify({
+    stamp: '',
+    fields: {title: '旧标题', goal: '旧目标', constraints: '旧约束'},
+  }));
+  mountNormal();
+  fireEvent.click(await screen.findByText('提出工作目标'));
+  expect(screen.getByLabelText('工作标题')).toHaveValue('旧标题');
+  expect(screen.getByLabelText('目标')).toHaveValue('旧目标');
+  expect(screen.getByLabelText('约束（选填）')).toHaveValue('旧约束');
+  expect(screen.getByLabelText('交付方式')).toHaveValue('automatic_text');
+  expect(api.coreWorkCommand).not.toHaveBeenCalled();
 });
 
 it('does not restore another principal’s work draft', async () => {
   const opened = mountNormal();
   await fill();
+  fireEvent.change(screen.getByLabelText('交付方式'), {target: {value: 'governor_review'}});
   opened.unmount();
   const other = {...session, principal_id: 'p2'};
   workspace.current = {core: {au: {id: 'au-1'}}, session: other};
@@ -164,6 +193,7 @@ it('does not restore another principal’s work draft', async () => {
   mountNormal();
   fireEvent.click(await screen.findByText('提出工作目标'));
   expect(screen.getByLabelText('目标')).toHaveValue('');
+  expect(screen.getByLabelText('交付方式')).toHaveValue('automatic_text');
 });
 
 it('keeps the next unsubmitted goal when an earlier success is rechecked after reload', async () => {
@@ -173,6 +203,7 @@ it('keeps the next unsubmitted goal when an earlier success is rechecked after r
   const original = vi.mocked(api.coreWorkCommand).mock.calls[0][0];
   fireEvent.click(screen.getByRole('button', {name: '提出另一项工作'}));
   fireEvent.change(screen.getByLabelText('目标'), {target: {value: '下一项工作草稿'}});
+  fireEvent.change(screen.getByLabelText('交付方式'), {target: {value: 'governor_review'}});
   const previous = work.works[0];
   previous.attempts[0] = {...previous.attempts[0], status: 'closed'};
   previous.attempts.push({...previous.attempts[0], id: 'a2', seq: 2, status: 'running'});
@@ -184,6 +215,7 @@ it('keeps the next unsubmitted goal when an earlier success is rechecked after r
   fireEvent.click(await screen.findByRole('button', {name: '查询开始工作的原请求'}));
   fireEvent.click(await screen.findByRole('button', {name: '提出另一项工作'}));
   expect(screen.getByLabelText('目标')).toHaveValue('下一项工作草稿');
+  expect(screen.getByLabelText('交付方式')).toHaveValue('governor_review');
   expect(api.coreWorkCommand).toHaveBeenCalledTimes(1);
 });
 
@@ -222,12 +254,14 @@ it.each([
   mountNormal();
   const start = await fill();
   fireEvent.change(screen.getByLabelText('约束（选填）'), { target: { value: '保留原约束' } });
+  fireEvent.change(screen.getByLabelText('交付方式'), { target: { value: 'governor_review' } });
   fireEvent.click(start);
   await screen.findByText('服务器明确拒绝请求');
   expect(screen.getByRole('button', {name: '查询开始工作的原请求'})).toBeEnabled();
   fireEvent.click(screen.getByRole('button', {name: '返回工作目标'}));
   expect(screen.getByLabelText('目标')).toHaveValue('私有目标正文');
   expect(screen.getByLabelText('约束（选填）')).toHaveValue('保留原约束');
+  expect(screen.getByLabelText('交付方式')).toHaveValue('governor_review');
   fireEvent.click(screen.getByText('提出工作目标'));
   const retry = screen.getByRole('button', {name: '开始工作'});
   await waitFor(() => expect(retry).toBeEnabled());
@@ -236,6 +270,7 @@ it.each([
   const requests = vi.mocked(api.coreWorkCommand).mock.calls.map(([r]) => r);
   expect(requests).toHaveLength(2);
   expect(requests[1].id).not.toBe(requests[0].id);
+  for (const request of requests) expect(request.data).toMatchObject({delivery_mode: 'governor_review'});
   expect(JSON.stringify(sessionStorage)).toContain(String(requests[0].id));
 });
 
