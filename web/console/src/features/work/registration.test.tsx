@@ -262,6 +262,9 @@ it.each([
   expect(screen.getByLabelText('目标')).toHaveValue('私有目标正文');
   expect(screen.getByLabelText('约束（选填）')).toHaveValue('保留原约束');
   expect(screen.getByLabelText('交付方式')).toHaveValue('governor_review');
+  fireEvent.change(screen.getByLabelText('目标'), { target: { value: '修正后的工作目标' } });
+  expect(screen.getByLabelText('目标')).toHaveValue('修正后的工作目标');
+  expect(api.coreWorkCommand).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByText('提出工作目标'));
   const retry = screen.getByRole('button', {name: '开始工作'});
   await waitFor(() => expect(retry).toBeEnabled());
@@ -270,6 +273,7 @@ it.each([
   const requests = vi.mocked(api.coreWorkCommand).mock.calls.map(([r]) => r);
   expect(requests).toHaveLength(2);
   expect(requests[1].id).not.toBe(requests[0].id);
+  expect(requests[1].data).toMatchObject({goal: '修正后的工作目标', constraints: '保留原约束'});
   for (const request of requests) expect(request.data).toMatchObject({delivery_mode: 'governor_review'});
   expect(JSON.stringify(sessionStorage)).toContain(String(requests[0].id));
 });
