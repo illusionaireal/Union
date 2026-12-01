@@ -48,6 +48,15 @@ def command_in(cx, au_id, request_id):
     return commands_in(cx, au_id, request_id).get(request_id)
 
 
+def merge_observed_usage(earlier, step):
+    """Fill the adopted step from a later observation. The current step may add the
+    observation, but it must not decide the usage that the adoption already sealed."""
+    sealed, current = earlier.get('usage'), step.get('usage')
+    earlier.update(dispatch_phase='observed', adoption_pending=True)
+    if sealed is None:
+        earlier['usage'] = current
+
+
 def verify_integrity(cx, state, origin, charter):
     responsibility.validate_state(state)
     work_rules.validate_state(state)
@@ -88,7 +97,7 @@ def verify_integrity(cx, state, origin, charter):
                 if phase == 'dispatching' and earlier['dispatch_phase'] == 'prepared':
                     earlier['dispatch_phase'] = phase
                 elif phase == 'observed' and step.get('observed_sha256'):
-                    earlier.update(dispatch_phase=phase, adoption_pending=True, usage=step['usage'])
+                    merge_observed_usage(earlier, step)
                     observed.update((input_id, earlier['step_ref']) for input_id in earlier.get('input_refs', []))
             if step.get('observed_sha256'):
                 earlier['observed_sha256'] = step['observed_sha256']
