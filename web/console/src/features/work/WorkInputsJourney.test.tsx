@@ -233,8 +233,11 @@ it('waits for a fresh Work read before restoring input drafts on navigation', as
   expect(screen.queryByLabelText('补充输入正文')).toBeNull();
   expect(JSON.stringify(sessionStorage)).toContain('缓存中的旧正文');
   fireEvent.click(screen.getByRole('button', {name: '刷新工作资料依据'}));
-  expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
-  expect(JSON.stringify(sessionStorage)).not.toContain('缓存中的旧正文');
+  await waitFor(() => {
+    expect(screen.getByLabelText('补充输入正文')).toHaveValue('');
+    expect(JSON.stringify(sessionStorage)).not.toContain('缓存中的旧正文');
+  });
+  expect(requests).toHaveLength(0);
 });
 
 it('forgets all scoped input drafts when the original Work read is forbidden', async () => {
