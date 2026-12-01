@@ -48,6 +48,40 @@ def command_in(cx, au_id, request_id):
     return commands_in(cx, au_id, request_id).get(request_id)
 
 
+def sealed_observation_usage(cx, step):
+    """Return (usage, present) for the observation sealed when the step was observed.
+
+    The payload is read through the validated WorkExecutionStore loader, so a changed payload
+    (its digest or its identity) is rejected instead of trusted. The loader's extra request-digest
+    check is not reused here: a settled recovery may legitimately keep a sealed observation whose
+    recorded request digest predates the current step, and that case must stay readable."""
+    table = cx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_execution_observations'").fetchone()
+    if table is None:
+        return None, False
+    row = cx.execute("SELECT 1 FROM work_execution_observations WHERE step_ref=?", (step['step_ref'],)).fetchone()
+    if row is None:
+        return None, False
+    from .work_execution_store import WorkExecutionStore
+    return WorkExecutionStore._load(cx, "work_execution_observations", step, "observed_sha256").get('usage'), True
+
+
+def merge_observed_usage(earlier, step, sealed_usage=None, observation_present=False):
+    """Fill the adopted step from a later observation without letting the current record
+    decide a usage it never sealed. The sealed observation stays authoritative:
+    an adopted usage is never overwritten, a step without one takes the sealed usage, and a
+    current usage that has no sealed observation behind it is refused."""
+    sealed = earlier.get('usage')
+    earlier.update(dispatch_phase='observed', adoption_pending=True)
+    if sealed is not None:
+        return
+    current = step.get('usage')
+    if observation_present:
+        require(sealed_usage == current, "原观察用量与持久记录不一致")
+        earlier['usage'] = sealed_usage
+        return
+    require(current is None, "缺少原始观察记录，不能凭当前用量推进审计")
+
+
 def verify_integrity(cx, state, origin, charter):
     responsibility.validate_state(state)
     work_rules.validate_state(state)
@@ -88,7 +122,7 @@ def verify_integrity(cx, state, origin, charter):
                 if phase == 'dispatching' and earlier['dispatch_phase'] == 'prepared':
                     earlier['dispatch_phase'] = phase
                 elif phase == 'observed' and step.get('observed_sha256'):
-                    earlier.update(dispatch_phase=phase, adoption_pending=True, usage=step['usage'])
+                    merge_observed_usage(earlier, step, *sealed_observation_usage(cx, step))
                     observed.update((input_id, earlier['step_ref']) for input_id in earlier.get('input_refs', []))
             if step.get('observed_sha256'):
                 earlier['observed_sha256'] = step['observed_sha256']
