@@ -132,11 +132,16 @@ class ModeldWorkTransport:
         remote = self.client.request(request_id, self.au_id)
         if remote.get("id") != request_id or remote.get("au_id") != self.au_id:
             raise ServiceError("模型服务回执范围不匹配；原调用待核对")
-        if remote.get("state") != "completed":
+        state = remote.get("state")
+        if state not in ("completed", "interrupted"):
             return None
         result = remote.get("result")
         usage = result.get("usage") if isinstance(result, dict) else None
-        return dict(usage) if isinstance(usage, dict) else {}
+        if not isinstance(usage, dict):
+            # A completed call with no usage still settles; an interrupted call without a
+            # retained observation keeps its reservation unknown.
+            return {} if state == "completed" else None
+        return dict(usage)
 
     def lookup_result(self, request_id, request_digest):
         """Read the original full result only after exact scope and wire digest checks."""

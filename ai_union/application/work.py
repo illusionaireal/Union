@@ -719,7 +719,7 @@ class WorkService:
                 step = next(s for s in work["steps"] if s["step_ref"] == original["step_ref"])
                 require(step["model_request_id"] == original["model_request_id"], "原请求关联已变化")
                 if isinstance(usage, dict) and step["status"] in ("reserved", "unknown"):
-                    message = "原模型请求已确认完成；保留用量，不采用恢复的正文"
+                    message = "原模型请求已确认结束；保留用量，不采用恢复的正文"
                     dispatch.settle(step, "not_adoptable", message, usage)
                     dispatch.event(self.store, cx, state, charter, request, principal, "reconciled")
                 value = dispatch.receipt(request, principal, state["version"], message=message,
