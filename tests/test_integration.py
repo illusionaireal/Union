@@ -8,10 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ai_union.engine import Engine, Rejected
-from ai_union.evaluation import evaluate
-from ai_union.executor import CodexExecutor, ExecutionFailure, FixtureExecutor
-from ai_union.runner import exclusive, run, watch
+from ai_union.legacy.engine import Engine, Rejected
+from ai_union.legacy.evaluation import evaluate
+from ai_union.legacy.executor import CodexExecutor, ExecutionFailure, FixtureExecutor
+from ai_union.legacy.runner import exclusive, run, watch
 from tests.support import CHARTER, decision, init, organization
 
 REPO = Path(__file__).resolve().parents[1]

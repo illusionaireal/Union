@@ -1,8 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
 import { api, ApiError } from '../../api/client';
 import { WorkPanel } from './WorkPanel';
+
+vi.mock('../../app/workspace', () => ({ useWorkspace: () => ({ core: { au: { id: 'au1' } }, session }) }));
 
 vi.mock('../../api/client', async original => ({
   ...(await original<typeof import('../../api/client')>()),
@@ -24,7 +27,7 @@ function result(events = [{ seq: 1, type: 'text_delta', text: '原步进正文' 
 }
 function mount() {
   return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>
-    <WorkPanel organizationId="au1" principalId="p1" serviceInstance="s1" readOnly allowExecution />
+    <MemoryRouter><WorkPanel workId="w1" /></MemoryRouter>
   </QueryClientProvider>);
 }
 beforeEach(() => {
@@ -102,7 +105,7 @@ it('clears on a changed projection and ignores an already pending late response'
   fireEvent.click(screen.getByRole('button', { name: '查询原工作输出' }));
   await waitFor(() => expect(api.coreWorkEvents).toHaveBeenCalledTimes(2));
   work.works[0].steps[0].can_observe = false;
-  fireEvent.click(screen.getByRole('button', { name: '刷新 AI 工作' }));
+  fireEvent.click(screen.getByRole('button', { name: '刷新工作资料依据' }));
   await screen.findByText('原调用或读取资格已变化，输出已清除。请核对原工作记录。');
   finish(result([{seq: 1, type: 'text_delta', text: '迟到私有正文'}]));
   await waitFor(() => expect(screen.queryByText('原步进正文')).toBeNull());
@@ -112,7 +115,7 @@ it('does not silently select a later model request when the selected step disapp
   mount(); fireEvent.click(await screen.findByRole('button', { name: '查看工作输出' }));
   await screen.findByText('原步进正文');
   work.works[0].steps = [{ ...step, step_ref: 'w1#s2', model_request_id: 'new-model' }];
-  fireEvent.click(screen.getByRole('button', { name: '刷新 AI 工作' }));
+  fireEvent.click(screen.getByRole('button', { name: '刷新工作资料依据' }));
   await screen.findByText('原调用或读取资格已变化，输出已清除。请核对原工作记录。');
   expect(api.coreWorkEvents).toHaveBeenCalledTimes(1);
 });
@@ -122,7 +125,7 @@ it('does not silently replace the opened request when the same step reference ch
   work.works[0].steps[0].model_request_id = 'replacement-model';
   vi.mocked(api.coreWorkEvents).mockResolvedValue({ ...result(), model_request_id: 'replacement-model',
     events: [{seq: 1, type: 'text_delta', text: '替换请求私有正文'}] } as any);
-  fireEvent.click(screen.getByRole('button', { name: '刷新 AI 工作' }));
+  fireEvent.click(screen.getByRole('button', { name: '刷新工作资料依据' }));
   await screen.findByText('原调用或读取资格已变化，输出已清除。请核对原工作记录。');
   expect(api.coreWorkEvents).toHaveBeenCalledTimes(1);
   expect(screen.queryByText('替换请求私有正文')).toBeNull();

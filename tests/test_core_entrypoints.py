@@ -7,7 +7,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from ai_union.engine import Rejected, encoded
+from ai_union.legacy.engine import Rejected, encoded
 from ai_union.model_accounts import ModelAccounts
 from tests import test_core_creation as http, test_model_accounts as models
 from tests.test_core_isolation import files
@@ -124,6 +124,18 @@ class CoreEntrypointTests(unittest.TestCase):
         finally:
             with self.app.catalog() as cx:
                 cx.execute('UPDATE organizations SET folder=? WHERE id=?', (str(directory.relative_to(self.root)), au_id))
+
+
+    def test_denied_legacy_http_requests_do_not_initialize_optional_storage(self):
+        token = self.app.new_session('board')
+        for endpoint, body in (('gateways', None), ('gateway-receipts', None), ('gateway-commands', {}),
+                               ('subscriptions', None), ('subscription-account', None),
+                               ('subscription-receipts', None), ('subscription-commands', {})):
+            with self.subTest(endpoint=endpoint):
+                status, _, _ = self.request('/api/' + endpoint, body, token=token)
+                self.assertEqual(status, 403)
+                with self.app.read_catalog() as cx:
+                    self.assertIsNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name IN ('gateways', 'subscription_commands')").fetchone())
 
 
 if __name__ == '__main__':

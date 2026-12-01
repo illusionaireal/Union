@@ -4,7 +4,7 @@ import copy
 from . import work
 from .creation import text, valid_principal
 from .work_inputs import HASH, validate_scope
-from ..engine import identifier
+from .primitives import identifier
 from ..errors import require
 
 SCHEMA = 7

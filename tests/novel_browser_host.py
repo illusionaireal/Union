@@ -8,11 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ai_union.console import Console
-from ai_union.engine import encoded
-from ai_union.novel_demo import NovelDemoExecutor
+from ai_union.legacy.engine import encoded
+from ai_union.legacy.novel_demo import NovelDemoExecutor
 from ai_union.server import Server
 from tests.api_messages import fixture_message, historical_package
-from tests.test_agent_conversation import PLAN, tool
+from legacy.tests.test_agent_conversation import PLAN, tool
 
 
 def harness_message(body, package):

@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from ai_union.lifecycle import work_metrics
-from ai_union.engine import Engine
+from ai_union.legacy.lifecycle import work_metrics
+from ai_union.legacy.engine import Engine
 from tests.support import init, organization, decision
 
 class LifecycleTests(unittest.TestCase):
@@ -14,14 +14,14 @@ class LifecycleTests(unittest.TestCase):
 
     def test_dispatch_resume_and_delivery_have_persistent_host_times(self):
         w=self.e.state()['work']['w1'];self.assertEqual(w['lifecycle']['coverage'],'complete')
-        with patch('ai_union.engine.now',return_value='2026-10-28T00:00:00+00:00'):
+        with patch('ai_union.legacy.engine.now',return_value='2026-10-28T00:00:00+00:00'):
             p=self.e.begin_work('w1','fixture')
-        with patch('ai_union.engine.now',return_value='2026-10-28T00:01:00+00:00'):
+        with patch('ai_union.legacy.engine.now',return_value='2026-10-28T00:01:00+00:00'):
             self.e.finish_work(p['run_id'],{'status':'blocked','summary':'need input','artifacts':[]},{})
-        with patch('ai_union.engine.now',return_value='2026-10-28T00:02:00+00:00'):
+        with patch('ai_union.legacy.engine.now',return_value='2026-10-28T00:02:00+00:00'):
             self.e.apply_decision(decision(self.e,[{'op':'resume_work','work_id':'w1'}]),'m1','a1')
             q=self.e.begin_work('w1','fixture')
-        with patch('ai_union.engine.now',return_value='2026-10-28T00:03:00+00:00'):
+        with patch('ai_union.legacy.engine.now',return_value='2026-10-28T00:03:00+00:00'):
             self.e.finish_work(q['run_id'],{'status':'delivered','summary':'done','artifacts':[{'name':'a.md','content':'actual text'}]},{})
         data=Engine(self.e.root).state()['work']['w1']['lifecycle']
         self.assertEqual(data['first_started_at'],'2026-10-28T00:00:00+00:00')
@@ -37,7 +37,7 @@ class LifecycleTests(unittest.TestCase):
         with self.e.transaction() as cx:
             s=self.e._state(cx)
             for w in s['work'].values():w.pop('lifecycle',None)
-            from ai_union.engine import encoded
+            from ai_union.legacy.engine import encoded
             cx.execute('UPDATE state SET data=?',(encoded(s),))
         before=self.e.state();metrics=work_metrics(before)
         self.assertEqual(metrics['lifecycle_unknown_count'],2)

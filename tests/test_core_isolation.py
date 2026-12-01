@@ -9,9 +9,9 @@ import uuid
 from unittest.mock import patch
 
 from ai_union.adapters.core_au_store import CoreAUStore
-from ai_union.engine import Engine, Rejected, encoded, now
+from ai_union.legacy.engine import Engine, Rejected, encoded, now
 from tests.support import CHARTER, RESOURCES, init
-from ai_union.runner import run
+from ai_union.legacy.runner import run
 
 
 def files(root):
@@ -67,7 +67,7 @@ class CoreEngineIsolationTests(unittest.TestCase):
             with closing(sqlite3.connect(engine.db)) as cx, cx:
                 cx.execute('UPDATE state SET data=?', (encoded(state | {'runtime_profile': 'future'}),))
             before = files(root)
-            with patch('ai_union.runner.step', side_effect=AssertionError('must not execute')):
+            with patch('ai_union.legacy.runner.step', side_effect=AssertionError('must not execute')):
                 with self.assertRaises(Rejected):
                     run(engine, object(), 1)
             self.assertEqual(files(root), before)

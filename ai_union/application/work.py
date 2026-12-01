@@ -9,7 +9,7 @@ from ..adapters.core_au_store import CoreAUStore, encoded
 from ..adapters.governance_store import command_in
 from ..adapters.work_context_store import WorkContextStore
 from ..domain import governance, work as rules, work_inputs as input_rules
-from ..engine import identifier, now
+from ..domain.primitives import identifier, now
 from ..errors import CoreError, Rejected, require
 from ..work_transport import UnadoptableWorkResult
 from . import work_dispatch as dispatch, work_intent
@@ -60,6 +60,7 @@ class WorkService:
             for key in usage:
                 usage[key] += item["usage"][key]
         return {"protocol": rules.PROTOCOL, "organization_id": state["id"], "version": state["version"],
+                "charter_version": state["charter_version"], "policy_version": state["policy_version"],
                 "access": {"principal_id": principal, "can_start": can_start,
                            "can_append_input": input_rules.can_append(state, principal),
                            "can_read_inputs": input_rules.can_read(state, principal),

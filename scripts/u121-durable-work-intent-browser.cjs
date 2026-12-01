@@ -69,8 +69,9 @@ module.exports = async function durableWorkJourney({page, auId, origin, get, sta
       && submitted.data.materials_root === materialId && submitted.data.material_version === 1
       && acceptedWork?.intent?.id === submitted.id && acceptedWork.attempts.length === 1 && acceptedWork.results.length === 0);
     await page.getByRole('button',{name:'查询开始工作的原请求',exact:true}).waitFor();
-    const storage = await page.evaluate(() => JSON.stringify({session:sessionStorage, local:localStorage}));
-    check('U121 response loss stores original query identity without the goal, constraint or Core password',
+    const storage = await page.evaluate(() => JSON.stringify({refs: Object.entries(sessionStorage).filter(([key]) =>
+      key.startsWith('union-work-command:')), local: localStorage}));
+    check('U121 response loss records original query identity without the goal, constraint or Core password',
       storage.includes(submitted.id) && !storage.includes(submitted.data.goal) && !storage.includes(submitted.data.constraints)
       && !storage.includes(account.password));
     await page.goto(origin + '/organizations');
@@ -111,14 +112,23 @@ module.exports = async function durableWorkJourney({page, auId, origin, get, sta
   const review = await page.context().newPage();
   try {
     review.on('request',observe);
-    await (await fill(review,'U121 原候选治理确认','governor_review')).click();
+    await fill(review,'U121 原候选治理确认','governor_review');
+    await review.reload();
+    await review.getByText('提出工作目标',{exact:true}).click();
+    check('U121 reloading a draft keeps the chosen governor review and sends no command',
+      await review.getByLabel('交付方式',{exact:true}).inputValue() === 'governor_review'
+      && await review.getByLabel('工作标题',{exact:true}).inputValue() === 'U121 原候选治理确认'
+      && commands.length === 1);
+    await review.getByLabel('选择业务资料',{exact:true}).selectOption(`${materialId}:1`);
+    await review.getByRole('button',{name:'开始工作',exact:true}).click();
     await until(async () => commands.length === 2 && (await read(review)).works.some(work =>
       work.id === commands[1].data.work_id && work.intent?.status === 'awaiting_decision'), 'U121 reserved decision was not recorded');
     const reviewId = commands[1].data.work_id;
     const held = (await read(review)).works.find(work => work.id === reviewId);
     const decision = held.intent.decision;
     check('U121 governor review retains one candidate with exact revision and no premature delivery',
-      held.status !== 'delivered' && held.results.length === 1 && held.results[0].status === 'candidate'
+      commands[1].data.delivery_mode === 'governor_review' && held.status !== 'delivered'
+      && held.results.length === 1 && held.results[0].status === 'candidate'
       && decision.result_id === held.results[0].id && decision.sha256 === held.results[0].sha256);
     await review.goto(origin + originWorkUrl + '/' + encodeURIComponent(reviewId));
     await review.getByRole('button',{name:'批准并交付此成果',exact:true}).click();

@@ -6,9 +6,8 @@ from contextlib import contextmanager, ExitStack
 from ..adapters.au_catalog import allocated_directory, read_au
 from ..adapters.core_au_store import CoreAUStore
 from ..adapters.creation_catalog import CreationCatalog
-from ..adapters.legacy_au_store import LegacyAUStore
 from ..domain.creation import valid_principal
-from ..engine import encoded, identifier, now
+from ..domain.primitives import encoded, identifier, now
 from ..errors import CoreError, Rejected, require
 
 RESOLUTION_INCOMPATIBLE = "AU 目录与目录记录无法一致解析；请保留原记录并在宿主核对"
@@ -18,7 +17,6 @@ class CreationService:
     def __init__(self, app):
         self.app = app
         self.catalog = CreationCatalog(app)
-        self.legacy = LegacyAUStore()
         self.core = CoreAUStore()
 
     @staticmethod
@@ -49,7 +47,10 @@ class CreationService:
             if not allocated:
                 return receipt
             try:
-                store = self.core if profile == "core_v1" else self.legacy
+                store = self.core
+                if profile == "legacy_v0":
+                    from ..adapters.legacy_au_store import LegacyAUStore
+                    store = LegacyAUStore()
                 directory = allocated_directory(self.app.root, intent["folder"])
                 state = store.create(directory, request["data"], au_id=intent["allocated_au_id"],
                                      principal=intent["creator_principal_id"], request_id=request["id"], created_at=receipt["created_at"])

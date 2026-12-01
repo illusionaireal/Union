@@ -4,10 +4,9 @@ import json
 import threading
 from urllib.parse import urlencode
 
-from .engine import Rejected, encoded, identifier, now, require
+from .domain.primitives import encoded, identifier, now
+from .errors import Rejected, require
 from .model_service import ModelServiceClient, ServiceError, validate_service_config
-from .model_api import configure_connection, bind_connection, reject_saved_secrets
-from .runner import exclusive
 
 
 class ModelAccounts:
@@ -87,11 +86,11 @@ class ModelAccounts:
             payload = dict(value)
             if action == 'adopt':
                 engine = self.app.engine(token, value['organization_id'])
+                from .legacy.model_api import list_connections, reject_saved_secrets
                 with engine.read_transaction() as cx:
                     reject_saved_secrets(cx, value)
                 identifier(value['account_ref']); identifier(value['connection_id'])
                 require(type(value['bind_default']) is bool, '默认连接选项无效')
-                from .model_api import list_connections
                 previous = next((c for c in list_connections(engine) if c['id'] == value['connection_id']), None)
                 payload['expected_revision'] = previous['revision'] if previous else 0
                 validate_service_config(self.config(payload))
@@ -142,6 +141,8 @@ class ModelAccounts:
                 grant['account_ref'] == value['account_ref'] and grant['revision'] == 1 and
                 not grant['revoked_at'] and grant['model_ids'] == [value['model']], '原授权范围不匹配')
         engine = self.app.engine(token, value['organization_id'])
+        from .legacy.model_api import bind_connection, configure_connection
+        from .legacy.runner import exclusive
         with exclusive(engine), engine.transaction() as cx:
             cx.execute('CREATE TABLE IF NOT EXISTS model_account_adoptions(id TEXT PRIMARY KEY,connection_id TEXT,revision INTEGER)')
             if cx.execute('SELECT 1 FROM model_account_adoptions WHERE id=?', (value['id'],)).fetchone(): return

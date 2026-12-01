@@ -7,7 +7,7 @@ from ..adapters.core_au_store import CoreAUStore, encoded
 from ..adapters.governance_store import GovernanceStore
 from ..domain import governance as rules
 from ..domain import responsibility
-from ..engine import identifier, now
+from ..domain.primitives import identifier, now
 from ..errors import CoreError, Rejected, require
 
 

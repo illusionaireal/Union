@@ -4,7 +4,7 @@ import copy
 from ..adapters.core_au_store import CoreAUStore
 from ..adapters.model_access_store import ModelAccessStore
 from ..domain import governance
-from ..engine import identifier
+from ..domain.primitives import identifier
 from ..errors import CoreError, Rejected, require
 from ..model_service import ServiceError
 

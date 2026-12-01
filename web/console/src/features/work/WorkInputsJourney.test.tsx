@@ -22,11 +22,11 @@ const metadata = (body = content, seq = 1, status = 'received') => ({
 });
 beforeEach(() => {
   state = fixture(); requests = []; receipts.clear(); vi.stubGlobal('crypto', webcrypto);
-  read = {protocol: 'core.work.v1', organization_id: 'core-au', version: 12,
+  read = {protocol: 'core.work.v1', organization_id: 'core-au', version: 12, charter_version: 1, policy_version: 1,
     access: Object.assign({principal_id: state.session.principal_id!, can_start: false, can_manage_results: false}, {can_append_input: true, can_read_inputs: true}),
     capabilities: {work_registration: true, execution: 'unavailable', autonomous_business: false}, works: [{
       id: 'work-original', title: '原长工作', goal: '研究原资料', status: 'running', version: 1, max_calls: 2,
-      materials_root: null, created_at: '', responsible: {member_id: 'member-one', name: '研究成员', binding_id: 'binding-one', duty: '研究'},
+      materials_root: null, created_at: '', responsible: {member_id: 'member-one', name: '研究成员', binding_id: 'binding-one', binding_version: 1, duty: '研究'},
       definition: {id: 'definition-one', version: 1, connection_id: 'connection-one', model: 'controlled-model', tools: []},
       mandate: {id: 'mandate-one', version: 1, actions: [], active: true}, attempt_ids: [], result_ids: [],
       tool_calls: [], attempts: [], steps: [], budget: {max_calls: 2, reserved: 2, used: 0},
@@ -51,8 +51,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 async function fill(body = content) {
-  await screen.findByRole('heading', {name: '原长工作'});
-  fireEvent.change(screen.getByLabelText('补充输入正文'), {target: {value: body}});
+  fireEvent.change(await screen.findByLabelText('补充输入正文'), {target: {value: body}});
   fireEvent.change(screen.getByLabelText('补充依据'), {target: {value: '补充来源'}});
   return screen.getByRole('button', {name: '收存补充输入'});
 }
@@ -110,6 +109,22 @@ it('keeps historic input readable after this Work closes without offering a new 
   expect(requests).toHaveLength(0);
 });
 
+it('restores a refused input draft after reload without sending it again', async () => {
+  vi.mocked(api.coreWorkCommand).mockImplementation(async request => {
+    requests.push(request);
+    return {receipt: {id: String(request.id), kind: request.kind, organization_id: 'core-au', base_version: request.base_version,
+      actor_principal_id: state.session.principal_id, status: 'rejected', version: read.version, message: '拒绝了这次输入'}};
+  });
+  const opened = mount('/au/core-au/work/work-original');
+  fireEvent.click(await fill());
+  await screen.findByText('拒绝了这次输入');
+  opened.view.unmount();
+  mount('/au/core-au/work/work-original');
+  expect(await screen.findByLabelText('补充输入正文')).toHaveValue(content);
+  expect(screen.getByLabelText('补充依据')).toHaveValue('补充来源');
+  expect(requests).toHaveLength(1);
+});
+
 it('keeps legal Work reading and the original ID after a direct input-only authority refusal', async () => {
   vi.mocked(api.coreWorkCommand).mockImplementation(async request => {
     requests.push(request);
@@ -159,6 +174,85 @@ it('preserves a scoped draft after a transient Work read error', async () => {
   await screen.findByText(/临时读取失败/);
   expect(screen.getByLabelText('补充输入正文')).toHaveValue('需要保留的授权草稿');
   expect(requests).toHaveLength(0);
+});
+
+it('does not restore input drafted under an earlier charter and policy', async () => {
+  const first = mount('/au/core-au/work/work-original');
+  await fill('旧章程草稿');
+  first.view.unmount();
+  Object.assign(read, {charter_version: 2, policy_version: 2});
+  mount('/au/core-au/work/work-original');
+  await waitFor(() => {
+    expect(screen.getByLabelText('补充输入正文')).toHaveValue('');
+    expect(JSON.stringify(sessionStorage)).not.toContain('旧章程草稿');
+  });
+  expect(requests).toHaveLength(0);
+});
+
+it.each([2, undefined])('does not restore an input draft when the current Work binding version is %s', async bindingVersion => {
+  const first = mount('/au/core-au/work/work-original');
+  await fill('原任职草稿');
+  first.view.unmount();
+
+  read.works[0].responsible.binding_version = bindingVersion;
+  mount('/au/core-au/work/work-original');
+
+  expect(await screen.findByText('研究原资料')).toBeVisible();
+  expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
+  expect(requests).toHaveLength(0);
+});
+
+it('clears input drafted before the Work read sees a revision when the AU read is stale', async () => {
+  mount('/au/core-au/work/work-original');
+  const submit = await fill('旧版待提交草稿');
+  Object.assign(read, {version: read.version + 1, charter_version: 2, policy_version: 2});
+  fireEvent.click(screen.getByRole('button', {name: '刷新工作资料依据'}));
+  await waitFor(() => expect(screen.getByLabelText('补充输入正文')).toHaveValue(''));
+  expect(submit).toBeDisabled();
+  expect(requests).toHaveLength(0);
+});
+
+it('clears input drafts when workspace session expiry unmounts the Work first', async () => {
+  const first = mount('/au/core-au/work/work-original');
+  await fill('过期会话草稿');
+  vi.mocked(api.session).mockRejectedValue(new ApiError('会话已失效', 401, 'not_authenticated'));
+  void first.client.invalidateQueries({queryKey: ['workspace']});
+  await waitFor(() => expect(screen.queryByLabelText('补充输入正文')).toBeNull());
+  expect(JSON.stringify(sessionStorage)).not.toContain('过期会话草稿');
+  first.view.unmount();
+  vi.mocked(api.session).mockResolvedValue(state.session);
+  mount('/au/core-au/work/work-original');
+  expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
+});
+
+it('waits for a fresh Work read before restoring input drafts on navigation', async () => {
+  const first = mount('/au/core-au/work');
+  await fill('缓存中的旧正文');
+  first.client.getQueryCache().find({queryKey: ['core-work'], exact: false})!.gcTime = 60000;
+  Object.assign(read, {version: read.version + 1, charter_version: 2, policy_version: 2});
+  vi.mocked(api.coreWork).mockRejectedValueOnce(new ApiError('暂时无法读取当前版本', 503));
+  fireEvent.click(screen.getByRole('link', {name: '原长工作'}));
+  await screen.findByText(/暂时无法读取当前版本/);
+  expect(screen.queryByLabelText('补充输入正文')).toBeNull();
+  expect(JSON.stringify(sessionStorage)).toContain('缓存中的旧正文');
+  fireEvent.click(screen.getByRole('button', {name: '刷新工作资料依据'}));
+  await waitFor(() => {
+    expect(screen.getByLabelText('补充输入正文')).toHaveValue('');
+    expect(JSON.stringify(sessionStorage)).not.toContain('缓存中的旧正文');
+  });
+  expect(requests).toHaveLength(0);
+});
+
+it('forgets all scoped input drafts when the original Work read is forbidden', async () => {
+  const first = mount('/au/core-au/work/work-original');
+  await fill('已撤权草稿');
+  vi.mocked(api.coreWork).mockRejectedValueOnce(new ApiError('权限已撤销', 403, 'not_authorized'));
+  fireEvent.click(screen.getByRole('button', {name: '刷新工作资料依据'}));
+  await screen.findByText(/权限已撤销/);
+  expect(JSON.stringify(sessionStorage)).not.toContain('已撤权草稿');
+  first.view.unmount();
+  mount('/au/core-au/work/work-original');
+  expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
 });
 
 it('records a delayed definite refusal after observed intake loss clears the draft', async () => {

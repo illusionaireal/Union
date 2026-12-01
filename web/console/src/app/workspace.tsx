@@ -14,6 +14,7 @@ import { organizationPath, organizationRoute, validObjectId } from './organizati
 import { api, ApiError, errorText } from '../api/client';
 import { matchesCoreRead } from '../api/core-boundary';
 import type { CoreAURead, Session, Snapshot } from '../api/types';
+import { forgetInputDrafts } from '../features/work/useWorkDraft';
 
 interface ReadResult {
   session?: Session;
@@ -101,6 +102,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         signal.throwIfAborted();
       } catch (failure) {
         if (!signal.aborted && failure instanceof ApiError && [401, 403].includes(failure.status ?? 0)) {
+          forgetInputDrafts();
           eraseProjections(() => true, errorText(failure));
           setCurrentSession(undefined);
           return { snapshot: null, core: null, successAt: '', readError: errorText(failure) };
@@ -115,7 +117,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const target = session.organizations.find(item => item.id === targetId && item.profile === 'core_v1');
       if (route.error || (targetId && !target)) {
         const message = route.error || '当前账户无法打开这个 V1 组织。请返回列表选择有权访问的组织。';
-        if (targetId) eraseProjections(value => sameIdentity(value.session, session) && value.core?.au.id === targetId, message);
+        if (targetId) {
+          if (!target && session.principal_id) forgetInputDrafts(session.service_instance, session.principal_id, targetId);
+          eraseProjections(value => sameIdentity(value.session, session) && value.core?.au.id === targetId, message);
+        }
         return { session, snapshot: null, core: null, successAt: '', readError: message };
       }
       let core: CoreAURead | null = null;
@@ -132,7 +137,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           ([400, 401, 403, 404, 409].includes(failure.status ?? 0) || failure.code === 'incompatible_state');
         // Every entry for this AU shares revocation knowledge. Keeping a
         // canonical URL cache after an alias was denied can reveal it offline.
-        if (denied) eraseProjections(value => sameIdentity(value.session, session) && value.core?.au.id === targetId, errorText(failure));
+        if (denied) {
+          if ([401, 403].includes(failure.status ?? 0) && session.principal_id)
+            forgetInputDrafts(session.service_instance, session.principal_id, targetId);
+          eraseProjections(value => sameIdentity(value.session, session) && value.core?.au.id === targetId, errorText(failure));
+        }
         // A denial or changed principal must erase the old projection, while
         // retaining the current login for its own original receipt lookups.
         if (identityChanged || !old || denied) {

@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from ai_union.console import Console
-from ai_union.engine import Rejected
+from ai_union.legacy.engine import Rejected
 from ai_union.model_accounts import ModelAccounts
 from ai_union.model_service import ServiceError
-from ai_union.model_api import list_connections
+from ai_union.legacy.model_api import list_connections
 from tests.support import CHARTER, RESOURCES
 
 
@@ -75,7 +75,7 @@ class ModelAccountTests(unittest.TestCase):
         self.assertNotIn('api_connection_id',self.engine.state().get('execution_config',{}))
 
     def test_connection_and_default_roll_back_together(self):
-        with patch('ai_union.model_accounts.bind_connection',side_effect=Rejected('controlled failure')):
+        with patch('ai_union.legacy.model_api.bind_connection',side_effect=Rejected('controlled failure')):
             receipt=self.subject.command(self.admin,self.command)
         self.assertEqual(receipt['status'],'unknown')
         self.assertEqual(list_connections(self.engine),[])

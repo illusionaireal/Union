@@ -3,9 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ai_union.diagnostics import decision_diagnostics
-from ai_union.engine import Rejected, encoded
-from ai_union.agent_protocol import model_input
+from ai_union.legacy.diagnostics import decision_diagnostics
+from ai_union.legacy.engine import Rejected, encoded
+from ai_union.legacy.agent_protocol import model_input
 from tests.support import init, organization
 
 
