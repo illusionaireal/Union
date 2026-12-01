@@ -182,8 +182,11 @@ it('does not restore input drafted under an earlier charter and policy', async (
   first.view.unmount();
   Object.assign(read, {charter_version: 2, policy_version: 2});
   mount('/au/core-au/work/work-original');
-  expect(await screen.findByLabelText('补充输入正文')).toHaveValue('');
-  expect(JSON.stringify(sessionStorage)).not.toContain('旧章程草稿');
+  await waitFor(() => {
+    expect(screen.getByLabelText('补充输入正文')).toHaveValue('');
+    expect(JSON.stringify(sessionStorage)).not.toContain('旧章程草稿');
+  });
+  expect(requests).toHaveLength(0);
 });
 
 it.each([2, undefined])('does not restore an input draft when the current Work binding version is %s', async bindingVersion => {
