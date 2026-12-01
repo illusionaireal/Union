@@ -68,11 +68,12 @@ class SealedObservationLookupTests(unittest.TestCase):
         with self.assertRaises(Rejected):
             sealed_observation_usage(cx, sealed_step("step-1"))
 
-    def test_a_settled_step_whose_own_request_digest_moved_stays_readable(self):
+    def test_a_step_whose_request_digest_differs_from_the_payload_is_refused(self):
         cx = memory_db("step-1", payload_for("step-1", SEALED))
         step = sealed_step("step-1")
         step["request_sha256"] = "c" * 64
-        self.assertEqual(sealed_observation_usage(cx, step), (SEALED, True))
+        with self.assertRaises(Rejected):
+            sealed_observation_usage(cx, step)
 
 
 class MergeObservedUsageTests(unittest.TestCase):

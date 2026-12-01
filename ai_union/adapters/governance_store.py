@@ -51,10 +51,9 @@ def command_in(cx, au_id, request_id):
 def sealed_observation_usage(cx, step):
     """Return (usage, present) for the observation sealed when the step was observed.
 
-    The payload is read through the validated WorkExecutionStore loader, so a changed payload
-    (its digest or its identity) is rejected instead of trusted. The loader's extra request-digest
-    check is not reused here: a settled recovery may legitimately keep a sealed observation whose
-    recorded request digest predates the current step, and that case must stay readable."""
+    The payload is read through the validated WorkExecutionStore loader with the current step
+    (which carries observed_sha256), so a changed payload digest, a changed request digest or a
+    changed identity is rejected instead of trusted."""
     table = cx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_execution_observations'").fetchone()
     if table is None:
         return None, False
@@ -62,7 +61,7 @@ def sealed_observation_usage(cx, step):
     if row is None:
         return None, False
     from .work_execution_store import WorkExecutionStore
-    return WorkExecutionStore._load(cx, "work_execution_observations", step, "observed_sha256").get('usage'), True
+    return WorkExecutionStore.load_observed(cx, step).get('usage'), True
 
 
 def merge_observed_usage(earlier, step, sealed_usage=None, observation_present=False):
