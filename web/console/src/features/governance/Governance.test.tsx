@@ -284,6 +284,28 @@ describe('governance user journey', () => {
 });
 
 describe('retained controlled responsibility feature contract', () => {
+  it('hands off a real AI Work without offering a human binding as recipient', async () => {
+    const read = governedAU();
+    read.au.work_runtime = {
+      members: { 'ai-one': { name: '资料 AI' }, 'ai-two': { name: '接收 AI' } },
+      bindings: {
+        'ai-binding-one': { id: 'ai-binding-one', member_id: 'ai-one', duty: '资料分析', active: true, version: 1 },
+        'ai-binding-two': { id: 'ai-binding-two', member_id: 'ai-two', duty: '接收分析', active: true, version: 1 },
+      },
+      works: { 'ai-work': { id: 'ai-work', title: '真实资料整理', status: 'running', responsible_binding_id: 'ai-binding-one', mandate_id: 'ai-mandate' } },
+      mandates: { 'ai-mandate': { id: 'ai-mandate', work_id: 'ai-work', binding_id: 'ai-binding-one', active: true } },
+    };
+    read.access.commands = ['handoff_responsibility'];
+    mount(read, '/au/core-au/governance');
+    await open('交接 AI 工作');
+    expect(screen.getByLabelText('接收责任成员')).toHaveValue('ai-binding-two');
+    expect(screen.queryByRole('option', {name: /人类/})).toBeNull();
+    expect(screen.getAllByText(/真实资料整理/).length).toBeGreaterThan(1);
+    fill('决定依据', '交接真实工作');
+    const request = await commit();
+    expect(request.data).toEqual({from_binding_id: 'ai-binding-one', to_binding_id: 'ai-binding-two', reason: '交接真实工作'});
+  });
+
   it('appoints a human member with separate generated member and responsibility IDs', async () => {
     mountResponsibility();
     await open('登记责任成员');

@@ -116,6 +116,68 @@ class CoreWorkTests(ModelAccessCase):
         state = self.read()["au"]
         self.assertNotIn("/", str(state.get("work_runtime", {}).get("works", {})), "host paths never enter AU state")
 
+    def test_two_works_reuse_one_member_binding_and_definition_without_rewriting_them(self):
+        self.saved()
+        self.adopt_default()
+        self.allow_documents()
+        _, original, _ = self.work(data=work_data(max_calls=2))
+        self.assertEqual(original['receipt']['status'], 'succeeded', original)
+        before = self.read()['au']['work_runtime']
+        second = work_data(work_id='work-followup', mandate_id='mandate-followup', max_calls=2,
+                           goal='核对第二项独立目标', title='第二项工作')
+        _, reused, _ = self.work(data=second)
+        self.assertEqual(reused['receipt']['status'], 'succeeded', reused)
+        after = self.read()['au']['work_runtime']
+        for table in ('members', 'bindings', 'definitions'):
+            self.assertEqual(before[table], after[table])
+        self.assertEqual(after['works']['work-followup']['goal'], second['goal'])
+        self.assertEqual(after['mandates']['mandate-followup']['work_id'], 'work-followup')
+        for change in ({'binding_id': 'a-different-binding'}, {'member_name': '别名不能改写原成员'},
+                       {'expected_binding_version': 2, 'expected_definition_version': 1}):
+            rejected = second | {'work_id': 'work-conflict', 'mandate_id': 'mandate-conflict'} | change
+            _, conflict, _ = self.work(data=rejected)
+            self.assertEqual(conflict['receipt']['status'], 'rejected', conflict)
+        self.assertEqual(self.read()['au']['work_runtime'], after)
+
+    def test_governance_handoff_and_revoke_apply_to_real_work_and_keep_original_reservation(self):
+        self.work_with_listing()
+        second_data = work_data(work_id='work-recipient', member_id='member-recipient', binding_id='binding-recipient',
+                                definition_id='definition-recipient', mandate_id='mandate-recipient', max_calls=1,
+                                tools=['read_document', 'list_documents'])
+        _, second, _ = self.work(data=second_data)
+        self.assertEqual(second['receipt']['status'], 'succeeded', second)
+        self.start_attempt()
+        _, reserved, _ = self.work_command(self.au_id, 'reserve_step', {'work_id': 'work-overview'})
+        self.assertEqual(reserved['receipt']['status'], 'succeeded', reserved)
+        before = self.read()['au']['work_runtime']['works']['work-overview']
+        self.success('handoff_responsibility', {'from_binding_id': 'binding-ai-overview',
+                     'to_binding_id': 'binding-recipient', 'reason': '按原责任和资料交接'})
+        runtime = self.read()['au']['work_runtime']
+        actual = runtime['works']['work-overview']
+        self.assertEqual(actual['responsible_binding_id'], 'binding-recipient')
+        self.assertEqual(actual['definition_id'], 'definition-recipient')
+        for key in ('steps', 'attempts', 'materials_root'):
+            self.assertEqual(actual[key], before[key])
+        _, held, _ = self.work_command(self.au_id, 'reserve_step', {'work_id': 'work-overview'})
+        self.assertEqual(held['receipt']['status'], 'rejected', held)
+        self.success('revoke_mandate', {'mandate_id': actual['mandate_id'], 'reason': '暂停真实工作授权'})
+        self.assertFalse(self.read()['au']['work_runtime']['mandates'][actual['mandate_id']]['active'])
+
+    def test_ai_handoff_to_list_only_definition_cannot_read_document_body(self):
+        self.work_with_listing()
+        self.prepare_materials()
+        recipient = work_data(work_id='work-recipient', member_id='member-recipient', binding_id='binding-recipient',
+                              definition_id='definition-recipient', mandate_id='mandate-recipient', max_calls=1,
+                              tools=['list_documents'])
+        _, created, _ = self.work(data=recipient)
+        self.assertEqual(created['receipt']['status'], 'succeeded', created)
+        self.success('handoff_responsibility', {'from_binding_id': 'binding-ai-overview', 'to_binding_id': 'binding-recipient',
+                     'reason': '仅交接可列举资料的工作'})
+        self.start_attempt()
+        _, response, _ = self.invoke({'work_id': 'work-overview', 'tool': 'read_document', 'arguments': {'path': 'overview.md'}})
+        self.assertEqual(response['receipt']['status'], 'rejected', response)
+        self.assertNotIn('result', response['receipt'])
+
     def test_start_work_requires_effective_governance_and_the_current_governor(self):
         self.saved()
         self.adopt_default()
@@ -176,13 +238,10 @@ class CoreWorkTests(ModelAccessCase):
         self.assertIn("资料目录", value["receipt"]["message"])
         self.assertEqual(self.works()["works"], [])
 
-        artifact = work_data(tools=["produce_artifact"], materials_root=None, work_id="work-artifact",
-                             member_id="member-ai-artifact", binding_id="binding-ai-artifact",
-                             mandate_id="mandate-ai-artifact", definition_id="definition-ai-artifact")
-        status, value, _ = self.work(data=artifact)
+        status, value, _ = self.work(data=work_data(tools=["produce_artifact"], materials_root=None))
         self.assertEqual(status, 200, value)
-        self.assertEqual(value["receipt"]["status"], "succeeded", value)
-        self.assertEqual(len(self.works()["works"]), 1)
+        self.assertEqual(value["receipt"]["status"], "rejected", value)
+        self.assertEqual(self.works()["works"], [])
 
     def test_work_projection_reports_whether_the_host_registered_materials_are_available(self):
         self.saved()
@@ -284,8 +343,7 @@ class CoreWorkTests(ModelAccessCase):
         self.assertEqual(value.get("code"), "invalid_request")
 
         status, value, _ = self.invoke({"work_id": "work-overview", "tool": "produce_artifact", "arguments": {}})
-        self.assertEqual(value["receipt"]["status"], "rejected", value)
-        self.assertIn("授权", value["receipt"]["message"])
+        self.assertEqual((status, value.get('code')), (400, 'invalid_request'), value)
 
         (Path(self.root) / "document-roots.json").unlink()
         status, value, _ = self.invoke({"work_id": "work-overview", "tool": "list_documents", "arguments": {}})
@@ -840,14 +898,14 @@ class CoreWorkTests(ModelAccessCase):
         self.start_attempt()
         call = {"content": None, "tool_calls": [{"id": "c1", "type": "function",
                 "function": {"name": "list_documents", "arguments": "{}"}}]}
-        self.with_transport(call, call, call)
+        self.with_transport(call, call, call, call)
 
         status, value, request = self.run_loop()
         self.assertEqual(value["receipt"]["status"], "succeeded", value)
-        self.assertEqual(value["receipt"]["turns"], 3)
+        self.assertEqual(value["receipt"]["turns"], 4)
         self.assertIs(value["receipt"]["result"], False)
         card = self.works()["works"][0]
-        self.assertEqual(len(card["steps"]), 3)
+        self.assertEqual(len(card["steps"]), 4)
         self.assertEqual(len(card["results"]), 0)
         replay_status, again, _ = self.request("/api/v1/work/commands", request)
         self.assertEqual(replay_status, 200, again)

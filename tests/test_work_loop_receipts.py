@@ -19,7 +19,7 @@ class WorkLoopReceiptTests(WorkDispatchTests):
     def other_work(self):
         value = work_data(work_id="independent-work", member_id="independent-member",
                           binding_id="independent-binding", mandate_id="independent-mandate",
-                          definition_id="independent-definition", materials_root="other-docs")
+                          definition_id="independent-definition", materials_root="other-docs", max_calls=1)
         self.assertEqual(self.work(data=value)[1]["receipt"]["status"], "succeeded")
 
     def after_first_turn(self, request, change):
@@ -52,10 +52,10 @@ class WorkLoopReceiptTests(WorkDispatchTests):
         self.assertEqual(rules.usage_total(self.card()), receipt["usage"])
         self.assertEqual(self.card().get("results", []), [])
 
-    def test_version_change_between_turns_returns_facts_and_replays_after_restart(self):
+    def test_independent_work_between_turns_does_not_stop_and_replays_after_restart(self):
         request = self.loop_request()
         receipt = self.after_first_turn(request, self.other_work)
-        self.assert_completed_facts(receipt)
+        self.assertEqual((receipt['status'], receipt['turns'], len(self.channel.calls)), ('succeeded', 4, 4), receipt)
         self.assertEqual(self.app.work.run_loop(self.token, request), receipt)
         self.stop()
         self.start()
@@ -98,7 +98,8 @@ class WorkLoopReceiptTests(WorkDispatchTests):
         run_step = self.app.work.run_step
 
         def change_then_run(token, incoming, **options):
-            self.other_work()
+            charter = self.state()['charter'] | {'allowed_tools': []}
+            self.success('amend_charter', {'charter': charter, 'reason': '撤回原工具权限'})
             return run_step(token, incoming, **options)
 
         with patch.object(self.app.work, "run_step", side_effect=change_then_run):

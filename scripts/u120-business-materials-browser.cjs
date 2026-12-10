@@ -69,6 +69,10 @@ module.exports = async function materialsJourney({ page, auId, origin, get, stat
   const material = (await catalog()).materials.find(item => item.id === imported.data.material_id);
   check('U120 restart reopens the original import without replay or inference', commands.length === 1 && material.sha256 === digest
     && material.id === imported.data.material_id && material.source === 'file' && (await stats()).inference_posts === before);
+  const extraId = 'material-' + crypto.randomUUID().replaceAll('-', '');
+  const extraBody = '{"source":"second approved document"}';
+  await workCommand('import_material', {material_id: extraId, name: '业务补充.json', content: extraBody,
+    source: 'file', reason: '受控验证第二份授权资料'});
   await page.getByRole('link', {name: '在工作中选择资料', exact: true}).click();
   const workForm = page.getByText('提出工作目标', {exact: true});
   const previousIntent = page.getByRole('button', {name: '查询开始工作的原请求',exact:true});
@@ -79,20 +83,26 @@ module.exports = async function materialsJourney({ page, auId, origin, get, stat
   }
   await workForm.click();
   await page.getByLabel('选择业务资料', {exact: true}).selectOption(`${material.id}:1`);
+  await page.getByRole('checkbox', {name: '业务补充.json', exact: true}).check();
   const connection = (await get(page, '/api/v1/models?organization_id=' + auId)).value.connections.find(item => item.is_default);
   const workId = 'u120-original-work';
   const registration = await workCommand('start_work', {work_id:workId,title:'U120 同一工作读取资料',goal:'读取业务测试.md，归纳模块数。',
     member_name:'受控材料研究成员',member_id:'u120-member',binding_id:'u120-binding',mandate_id:'u120-mandate',definition_id:'u120-definition',
     connection_id:connection.id,expected_revision:connection.revision,materials_root:material.id,material_version:1,max_calls:2,
+    additional_materials:[{id:extraId,version:1}],
     tools:['read_document'],reason:'受控兼容 API 保留手工模式，零登记推理'});
   check('U120 material chooser and compatible Work receipt retain the exact ID/version without inference',
     await page.getByLabel('选择业务资料', {exact: true}).inputValue() === `${material.id}:1`
+    && await page.getByRole('checkbox', {name: '业务补充.json', exact: true}).isChecked()
     && registration.command.data.materials_root === material.id && registration.command.data.material_version === 1
     && (await stats()).inference_posts === before);
   await workCommand('start_attempt', {work_id: workId});
   const read = await workCommand('invoke_tool', {work_id: workId, tool: 'read_document', arguments: {path: name}});
-  check('U120 explicit read proves digest and source without returning private body', read.receipt.result.sha256 === digest
-    && !('text' in read.receipt.result) && read.receipt.tool_call.material_id === material.id);
+  check('U120 authorized explicit read returns the original body, digest and source', read.receipt.result.sha256 === digest
+    && read.receipt.result.text === body && read.receipt.tool_call.material_id === material.id);
+  const extraRead = await workCommand('invoke_tool', {work_id: workId, tool: 'read_document', arguments: {path: '业务补充.json'}});
+  check('U127 same Work reads the second selected document without inference', extraRead.receipt.result.text === extraBody
+    && extraRead.receipt.tool_call.material_id === extraId && (await stats()).inference_posts === before);
   await workCommand('run_step', {work_id: workId});
   await workCommand('run_step', {work_id: workId});
   const observed = await stats();

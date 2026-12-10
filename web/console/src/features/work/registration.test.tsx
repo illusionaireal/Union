@@ -40,7 +40,7 @@ const receipt = (r: Record<string, unknown>) => ({
   message: r.kind === 'start_work_intent' ? '意图已接受' : r.kind === 'decide_work_intent' ? '已记录治理决定' :
     r.kind === 'stop_work_intent' ? '已记录停止' : '登记完成',
   ...(r.kind === 'start_work_intent' ? { intent_id: r.id, attempt_id: 'a1', delivery_mode: (r.data as Record<string, unknown>).delivery_mode } : {}),
-  ...(['decide_work_intent', 'stop_work_intent'].includes(String(r.kind)) ? Object.fromEntries(
+  ...(['decide_work_intent', 'stop_work_intent', 'resume_work_intent'].includes(String(r.kind)) ? Object.fromEntries(
     Object.entries(r.data as Record<string, unknown>).filter(([k]) => k !== 'reason')) : {}),
 });
 function mount(principalId = 'p1', organizationId = 'au-1') {
@@ -70,7 +70,8 @@ async function fill(normal = false) {
   fireEvent.click(await screen.findByText(normal ? '提出工作目标' : '登记新的 AI 工作'));
   fireEvent.change(screen.getByLabelText('工作标题'), { target: { value: '项目概览' } });
   fireEvent.change(screen.getByLabelText('目标'), { target: { value: '私有目标正文' } });
-  fireEvent.change(screen.getByLabelText('负责 AI 成员名称'), { target: { value: '研究助手' } });
+  const memberName = screen.queryByLabelText('负责 AI 成员名称');
+  if (memberName) fireEvent.change(memberName, { target: { value: '研究助手' } });
   await screen.findByRole('option', {name: '授权资料.md · 版本 1'});
   fireEvent.change(screen.getByLabelText('选择业务资料'), { target: { value: `material-${'a'.repeat(32)}:1` } });
   fireEvent.change(screen.getByLabelText('调用上限'), { target: { value: '2' } });
@@ -349,6 +350,21 @@ it('stops the original intent without a manual finish or remote cancellation cla
   expect(screen.queryByText('已交付')).toBeNull();
 });
 
+it('explicitly reapproves the same AI Work after the original reservation is resolved', async () => {
+  managedWork('blocked');
+  work.works[0].intent!.can_resume = true;
+  vi.mocked(api.coreWorkCommand).mockImplementationOnce(async r => {
+    work.works[0].intent = { ...work.works[0].intent!, status: 'accepted', attempt_id: 'a2', can_resume: false };
+    work.version++;
+    return {receipt: {...receipt(r), attempt_id: 'a2'}};
+  });
+  mountNormal();
+  fireEvent.click(await screen.findByRole('button', {name: '批准接收者续作'}));
+  await waitFor(() => expect(api.coreWorkCommand).toHaveBeenCalledWith(expect.objectContaining({kind: 'resume_work_intent',
+    data: {work_id: 'work-1', intent_id: 'intent-1', reason: expect.any(String)}})));
+  expect(api.coreWorkCommand).toHaveBeenCalledTimes(1);
+});
+
 it('withholds candidate approval when the projection reports newer input', async () => {
   managedWork();
   work.works[0].input_seq = 3;
@@ -390,6 +406,36 @@ it.each([
   fireEvent.click(screen.getByRole('button', {name: `重新核对${label}`}));
   expect(screen.getByRole('button', {name: action})).toBeEnabled();
   expect(api.coreWorkCommand).toHaveBeenCalledTimes(1);
+});
+
+it('defaults to the current AU responsibility and sends its real identifiers and versions', async () => {
+  work.ai_responsibilities = [{member_id: 'member-existing', name: '原助手', binding_id: 'binding-existing',
+    binding_version: 2, definition_id: 'definition-existing', definition_version: 3,
+    connection_id: 'c1', connection_revision: 2, tools: ['read_document']}];
+  mount();
+  fireEvent.click(await fill());
+  await screen.findByText('登记完成');
+  expect(api.coreWorkCommand).toHaveBeenCalledWith(expect.objectContaining({data: expect.objectContaining({
+    member_id: 'member-existing', member_name: '原助手', binding_id: 'binding-existing',
+    definition_id: 'definition-existing', expected_binding_version: 2, expected_definition_version: 3,
+  })}));
+});
+
+it('submits only the explicitly selected material IDs and versions', async () => {
+  const materialRead = api.coreMaterials;
+  const base = await materialRead('au-1');
+  const second = {...base.materials[0], id: 'material-' + 'c'.repeat(32), version: 2, name: '第二份.csv'};
+  const third = {...base.materials[0], id: 'material-' + 'd'.repeat(32), name: '未选第三份.json'};
+  vi.mocked(api.coreMaterials).mockResolvedValue({...base, materials: [...base.materials, second, third]});
+  mountNormal();
+  const button = await fill(true);
+  fireEvent.click(await screen.findByRole('checkbox', {name: '第二份.csv'}));
+  fireEvent.click(button);
+  await screen.findByText('意图已接受');
+  expect(api.coreWorkCommand).toHaveBeenCalledTimes(1);
+  expect(api.coreWorkCommand).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+    materials_root: base.materials[0].id, material_version: 1, additional_materials: [{id: second.id, version: 2}],
+  }) }));
 });
 
 it('Core empty state registers one bounded responsible Work, persisting original identity before POST', async () => {

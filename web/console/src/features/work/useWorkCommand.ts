@@ -16,14 +16,15 @@ export type MaterialCommandTarget =
 export type RecoveryCommandTarget = {kind: 'recover_work'; workId: string; attemptId: string};
 export type InputCommandTarget = {kind: 'append_work_input'; workId: string};
 type IntentCommandTarget = {kind: 'start_work_intent'} |
-  {kind: 'decide_work_intent' | 'stop_work_intent'; workId: string; intentId: string};
+  {kind: 'decide_work_intent' | 'stop_work_intent' | 'resume_work_intent'; workId: string; intentId: string};
 type CommandTarget = ResultCommandTarget | MaterialCommandTarget | RecoveryCommandTarget | InputCommandTarget | IntentCommandTarget;
 const materialTarget = (target?: CommandTarget): target is MaterialCommandTarget =>
   target?.kind === 'import_material' || target?.kind === 'revoke_material';
 const recoveryTarget = (target?: CommandTarget): target is RecoveryCommandTarget => target?.kind === 'recover_work';
 const inputTarget = (target?: CommandTarget): target is InputCommandTarget => target?.kind === 'append_work_input';
 const intentTarget = (target?: CommandTarget): target is IntentCommandTarget =>
-  target?.kind === 'start_work_intent' || target?.kind === 'decide_work_intent' || target?.kind === 'stop_work_intent';
+  target?.kind === 'start_work_intent' || target?.kind === 'decide_work_intent' || target?.kind === 'stop_work_intent' ||
+  target?.kind === 'resume_work_intent';
 const survivesRestart = (target?: CommandTarget) => materialTarget(target) || recoveryTarget(target) || inputTarget(target) || intentTarget(target);
 const directRefusalTarget = (target?: CommandTarget) => recoveryTarget(target) || inputTarget(target) || intentTarget(target);
 const utf8 = new TextEncoder();
@@ -70,7 +71,7 @@ const intentCandidate = (r: Record<string, unknown> | null | undefined): r is Wo
 function validIntentReference(r: Reference, target: IntentCommandTarget) {
   if (target.kind === 'start_work_intent') return r.intentId === r.id && deliveryMode(r.deliveryMode);
   return r.workId === target.workId && r.intentId === target.intentId &&
-    (target.kind === 'stop_work_intent' || intentCandidate(r.candidate as Record<string, unknown> | undefined));
+    (target.kind !== 'decide_work_intent' || intentCandidate(r.candidate as Record<string, unknown> | undefined));
 }
 function intentReference(target: IntentCommandTarget, data: Record<string, unknown>, id: string) {
   if (target.kind === 'start_work_intent') {
@@ -80,7 +81,7 @@ function intentReference(target: IntentCommandTarget, data: Record<string, unkno
   if (data.work_id !== target.workId || data.intent_id !== target.intentId)
     throw new Error('工作或意图已变化，尚未提交');
   const identifiers = {workId: target.workId, intentId: target.intentId};
-  if (target.kind === 'stop_work_intent') return identifiers;
+  if (target.kind !== 'decide_work_intent') return identifiers;
   if (!intentCandidate(data)) throw new Error('候选成果无效，尚未提交');
   // Persist query identity, never the user-supplied reason or form contents.
   const {result_id, result_seq, sha256, input_cursor} = data;
@@ -91,6 +92,7 @@ function matchesIntentReceipt(original: Reference, value: Record<string, unknown
   if (original.kind === 'start_work_intent')
     return value?.delivery_mode === original.deliveryMode && typeof value?.attempt_id === 'string' && !!value.attempt_id;
   if (original.kind === 'stop_work_intent') return true;
+  if (original.kind === 'resume_work_intent') return typeof value?.attempt_id === 'string' && !!value.attempt_id;
   return !!original.candidate && Object.entries(original.candidate).every(([key, expected]) => value?.[key] === expected);
 }
 function load(scope: WorkScope, target?: CommandTarget): Reference[] {
