@@ -2,6 +2,8 @@
 
 2026-11-29，实施者为 Codex 当前会话；在线看板成员为 HOME-GOOSE。基线 `4d1c946`，改动留在独立 checkout，未合并或部署。在线 #82 为 `progress` v3；#22 已完成，#45 为 `ready` v4、依赖已完成，但按 P0 整改顺序暂不开工。
 
+[第二批交接后原请求计量契约与复验](interrupted-receipt-binding.md)
+
 - [100 步 HTTP/SQLite 回归](../../tests/test_work_dispatch.py#L31)：常规 Work GET 不扫描治理命令、事件或资料表；成功步仅保留预约与采用两份治理快照。启动和发布预检仍执行完整审计；原命令重放只校验其回执。
 - [传输与回滚反例](../../tests/test_work_transport_http.py#L122)：新请求封存并原样发送 UTF-8 字节，旧 modeld 不会按旧协议接收；旧封存请求仍走原协议。同为 schema 7 的旧候选不得处理不兼容的执行记录。原预约、未知结果和迟到观察保留，不重派。
 - [候选授权反例](../../tests/test_work_intent.py#L136)：普通请求 ID 可按 AU 重放，身份按会话校验；候选缺少显式通道授权时不交付。已结算步骤的迟到私有观察可跨重启保留，不改用量或重新采用。

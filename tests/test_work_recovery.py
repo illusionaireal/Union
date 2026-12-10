@@ -9,6 +9,7 @@ from ai_union.adapters.core_au_store import encoded
 from ai_union.model_service import ServiceError
 from ai_union.work_transport import ModeldWorkTransport
 
+from tests.test_core_work import work_data
 from tests.test_work_dispatch import WorkDispatchTests, CallbackTransport
 
 
@@ -411,6 +412,101 @@ class WorkRecoveryTests(WorkDispatchTests):
         self.assertEqual(tools[0]["tool_call_id"], "read-original")
         self.assertEqual(json.loads(tools[0]["content"])["step_ref"], original["tool_calls"][0]["step_ref"])
         self.assertEqual(self.request("/api/v1/work/commands", recovery_request)[1]["receipt"], value["receipt"])
+
+    def reconcile_after_handoff(self, reply, expected_usage):
+        self.arrange()
+        recipient = work_data(work_id='work-recipient', member_id='member-recipient',
+                              binding_id='binding-recipient', definition_id='definition-recipient',
+                              mandate_id='mandate-recipient', max_calls=1)
+        _, registered, _ = self.work(data=recipient)
+        self.assertEqual(registered['receipt']['status'], 'succeeded', registered)
+        request = self.request_value()
+        client = self.wire()
+        original_reply = client.request
+        client.request = lambda request_id, au_id: original_reply(request_id, au_id) | reply
+        client.crash_post = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.app.work.run_step(self.token, request)
+        original = self.card()['steps'][0]
+        self.assertEqual(original['dispatch_phase'], 'dispatching')
+        self.success('handoff_responsibility', {'from_binding_id': 'binding-ai-overview',
+            'to_binding_id': 'binding-recipient', 'reason': '交接原工作并保留预约'})
+
+        status, value, command = self.work_command(self.au_id, 'reconcile_step', {
+            'work_id': 'work-overview', 'step_id': original['step_ref'], 'status': 'used',
+            'reason': '核对原请求用量'})
+        self.assertEqual(status, 200, value)
+        self.assertEqual(self.request('/api/v1/work/commands', command)[1]['receipt'], value['receipt'])
+        self.assertEqual(client.lookups, [(original['model_request_id'], self.au_id)])
+        self.assertEqual(len(client.posts), 1)
+        card = self.card()
+        self.assertEqual(card.get('results', []), [])
+        self.assertEqual(card.get('tool_calls', []), [])
+        self.assertEqual(card['responsible_binding_id'], 'binding-recipient')
+        step = card['steps'][0]
+        if expected_usage is None:
+            self.assertEqual(value['receipt']['model_outcome'], 'unknown', value)
+            self.assertEqual(step, original)
+        else:
+            self.assertEqual(value['receipt']['model_outcome'], 'not_adoptable', value)
+            self.assertEqual((step['status'], step['usage']), ('used', expected_usage))
+            self.assertEqual(step['model_request_id'], original['model_request_id'])
+        self.work_command(self.au_id, 'finish_attempt', {'work_id': 'work-overview',
+            'attempt_id': self.attempt_id, 'outcome': 'stopped', 'reason': '关闭旧责任尝试'})
+        _, next_attempt, _ = self.work_command(self.au_id, 'start_attempt', {'work_id': 'work-overview'})
+        self.assertEqual(next_attempt['receipt']['status'],
+                         'rejected' if expected_usage is None else 'succeeded', next_attempt)
+
+    def test_handoff_interrupted_receipt_settles_original_usage_only(self):
+        self.reconcile_after_handoff({'state': 'interrupted', 'action_authorized': False},
+                                     {'input_tokens': 13, 'output_tokens': 6})
+
+    def test_handoff_interrupted_receipt_accepts_explicit_zero_usage(self):
+        self.reconcile_after_handoff({'state': 'interrupted', 'action_authorized': False,
+                                      'result': {'usage': {'output_tokens': 0}}}, {'output_tokens': 0})
+
+    def test_handoff_interrupted_receipt_with_wrong_digest_keeps_reservation(self):
+        self.reconcile_after_handoff({'state': 'interrupted', 'action_authorized': False,
+                                      'request_digest': '0' * 64}, None)
+
+    def test_handoff_interrupted_receipt_with_empty_usage_keeps_reservation(self):
+        self.reconcile_after_handoff({'state': 'interrupted', 'action_authorized': False,
+                                      'result': {'message': {'content': 'partial'}, 'usage': {}}}, None)
+
+    def test_handoff_interrupted_receipt_with_invalid_usage_keeps_reservation(self):
+        self.reconcile_after_handoff({'state': 'interrupted', 'action_authorized': False,
+                                      'result': {'usage': {'input_tokens': True, 'output_tokens': -1,
+                                                           'unknown_tokens': 13}}}, None)
+
+    def test_handoff_interrupted_receipt_without_result_keeps_reservation(self):
+        self.reconcile_after_handoff({'state': 'interrupted', 'action_authorized': False, 'result': None}, None)
+
+    def test_handoff_completed_receipt_without_usage_settles_call(self):
+        self.reconcile_after_handoff({'result': {'message': {'content': 'completed'}}}, {})
+
+    def test_handoff_completed_receipt_with_wrong_digest_keeps_reservation(self):
+        self.reconcile_after_handoff({'request_digest': '0' * 64}, None)
+
+    def test_recovery_does_not_settle_interrupted_observation_with_empty_usage(self):
+        request = self.arrange()
+        client = self.wire()
+        client.crash_post = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.app.work.run_step(self.token, request)
+        original = self.card()['steps'][0]
+        original_reply = client.request
+        client.request = lambda rid, au: original_reply(rid, au) | {'state': 'interrupted',
+            'action_authorized': False, 'result': {'message': {'content': 'partial'}, 'usage': {}}}
+        self.stop()
+        self.start()
+        self.wire(client)
+        self.recover()
+        step = self.card()['steps'][0]
+        self.assertEqual((step['status'], step['model_request_id']), ('reserved', original['model_request_id']))
+        self.assertIsNone(step.get('observed_sha256'))
+        self.assertEqual(self.card().get('results', []), [])
+        self.assertEqual(client.lookups, [(original['model_request_id'], self.au_id)])
+        self.assertEqual(len(client.posts), 1)
 
 
 def load_tests(loader, tests, pattern):
