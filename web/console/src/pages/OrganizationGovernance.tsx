@@ -1,13 +1,26 @@
 import type { GovernedAURead } from '../api/types';
 import { Card } from '../components/ui';
 import { GovernanceButton } from '../features/governance/GovernanceProvider';
+import { AppointmentCard, MandateCard } from '../features/governance/ResponsibilityWorkspace';
 
+const matterNames: Record<string, string> = {
+  charter: '章程',
+  goal: '目标',
+  resources: '资源',
+  appointments: '任职',
+  mandates: '授权',
+  dissolution: '解散',
+};
 export const governanceStatus = { prepared: '治理准备中', active: '本地治理有效', unavailable: '治理当前不可用', exited: '治理已退出' };
 
 /** The current governance projection; no Work execution or route dispatch. */
 export function OrganizationGovernance({ read }: { read: GovernedAURead }) {
   const { au } = read;
-  const governance = au.governance;
+  const { governance } = au;
+  const { unavailability, nomination, recovery_ack: recoveryAck } = governance;
+  const successor = unavailability.successor_principal_id;
+  const successorConfirmed = recoveryAck?.principal_id === successor
+    && recoveryAck?.policy_version === au.policy_version;
   return <>
     <Card title="组织目的" action={<GovernanceButton kind="set_goal" />}>
       <p className="au-text">{au.goal}</p>
@@ -24,11 +37,27 @@ export function OrganizationGovernance({ read }: { read: GovernedAURead }) {
         <div><dt>当前治理主体</dt><dd>{governance.current_principal_id}</dd></div>
         <div><dt>最终决定方</dt><dd>{governance.final_decision_principal_id}</dd></div>
         <div><dt>初始治理主体</dt><dd>{au.governance_root.governor_principal_id}</dd></div>
-        <div><dt>失能处理</dt><dd>{governance.unavailability.mode === 'exit_after_timeout' ? '到期后退出' : '到期后由已确认后继者接任'}</dd></div>
+        <div><dt>保留事项</dt><dd>{governance.reserved_matters.map(matter => matterNames[matter] ?? matter).join('、')}</dd></div>
+        <div>
+          <dt>失能处理</dt>
+          <dd>
+            {unavailability.mode === 'exit_after_timeout' ? '到期后退出' : '到期后由已确认后继者接任'}
+            {' · '}{unavailability.timeout_seconds} 秒
+          </dd>
+        </div>
+        {successor && <>
+          <div><dt>指定后继者</dt><dd>{successor}</dd></div>
+          <div><dt>恢复职责</dt><dd>{successorConfirmed ? `已确认政策 v${au.policy_version}` : '待后继者确认当前政策'}</dd></div>
+        </>}
+        {nomination && <div>
+          <dt>待确认提名</dt>
+          <dd><p>{nomination.principal_id} · 政策 v{nomination.policy_version}</p><p>{nomination.reason}</p></dd>
+        </div>}
       </dl></details>
       <div className="governance-actions"><GovernanceButton kind="activate_governance" primary /><GovernanceButton kind="renew_governance" /><GovernanceButton kind="acknowledge_recovery" /><GovernanceButton kind="accept_governance" /><GovernanceButton kind="recover_governance" /><GovernanceButton kind="configure_governance" /><GovernanceButton kind="nominate_governor" /><GovernanceButton kind="exit_governance" /></div>
     </Card>
-    <Card title={`当前章程 · v${au.charter_version}`} action={<GovernanceButton kind="amend_charter" />}><p className="au-text">{au.charter.text}</p><p>修订须按当前规则采用，预览与保存输入不会自动生效。</p></Card>
-    <Card title="成员与责任"><p>当前有 {Object.values(au.bindings).filter(item => item.active).length} 项有效职责绑定。完整成员、AI 工作交接与权限说明仍在接通。</p></Card>
+    <Card title={`当前章程 · v${au.charter_version}`} action={<GovernanceButton kind="amend_charter" />}><p className="au-text">{au.charter.text}</p><p>{au.charter.board_can_amend ? '修订须按当前规则采用，预览与保存输入不会自动生效。' : '现行章程关闭修订和治理程序调整。'}</p></Card>
+    <AppointmentCard au={au} />
+    <MandateCard au={au} />
   </>;
 }

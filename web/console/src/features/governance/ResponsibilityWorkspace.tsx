@@ -14,58 +14,110 @@ const attemptStatuses = {
   not_adopted: '未采用',
   accepted: '已采用',
 };
-export function ResponsibilityWorkspace({ read }: { read: GovernedAURead }) {
-  const { au } = read;
-  const bindings = Object.values(au.bindings),
-    work = Object.values(au.work);
-  const mandates = Object.values(au.mandates),
-    attempts = Object.values(au.attempts),
-    results = Object.values(au.results);
-  const name = (bindingId: string) =>
-    au.members[au.bindings[bindingId]?.member_id]?.name ?? bindingId;
+function bindingName(au: GovernedAURead['au'], bindingId: string) {
+  return au.members[au.bindings[bindingId]?.member_id]?.name ?? bindingId;
+}
+
+export function AppointmentCard({
+  au,
+  showHandoff = false,
+}: {
+  au: GovernedAURead['au'];
+  showHandoff?: boolean;
+}) {
+  const bindings = Object.values(au.bindings);
   return (
-    <section className="governance-workspace" aria-label="责任与工作">
-      <p className="governance-boundary">受控内部记录 · 人类手工提交</p>
-      <Card title="责任成员" action={<GovernanceButton kind="appoint" primary />}>
-        {bindings.length ? (
-          <ul className="governance-records">
-            {bindings.map((binding) => (
-              <li key={binding.id}>
-                <div className="governance-record-heading">
-                  <h3>{name(binding.id)}</h3>
-                  <span className="quiet-pill">
-                    {binding.active ? '职责有效' : '职责已失效'} · v{binding.version}
-                  </span>
-                </div>
-                <p className="au-text">{binding.duty}</p>
-                <details>
-                  <summary>身份与职责标识</summary>
-                  <p>核心主体 {au.members[binding.member_id]?.principal_id}</p>
-                  <p>
-                    人类成员 {binding.member_id} · 职责 {binding.id}
-                  </p>
-                </details>
-                {binding.active && (
-                  <div className="governance-actions">
-                    <GovernanceButton
-                      kind="update_appointment"
-                      defaults={{ binding_id: binding.id }}
-                    />
+    <Card title="责任成员" action={<GovernanceButton kind="appoint" primary />}>
+      {bindings.length ? (
+        <ul className="governance-records">
+          {bindings.map((binding) => (
+            <li key={binding.id}>
+              <div className="governance-record-heading">
+                <h3>{bindingName(au, binding.id)}</h3>
+                <span className="quiet-pill">
+                  {binding.active ? '职责有效' : '职责已失效'} · v{binding.version}
+                </span>
+              </div>
+              <p className="au-text">{binding.duty}</p>
+              <details>
+                <summary>身份与职责标识</summary>
+                <p>核心主体 {au.members[binding.member_id]?.principal_id}</p>
+                <p>
+                  人类成员 {binding.member_id} · 职责 {binding.id}
+                </p>
+              </details>
+              {binding.active && (
+                <div className="governance-actions">
+                  <GovernanceButton
+                    kind="update_appointment"
+                    defaults={{ binding_id: binding.id }}
+                  />
+                  {showHandoff && (
                     <GovernanceButton
                       kind="handoff_responsibility"
                       defaults={{ from_binding_id: binding.id }}
                     />
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Empty title="先明确一位责任成员">
-            可登记你本人；单主体 AU 无需另外创建成员或层级。登记职责不自动授予工作权限。
-          </Empty>
-        )}
-      </Card>
+                  )}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Empty title="尚无责任成员记录">
+          需要登记职责时，可选择已登记的核心主体。职责登记与工作授权分别办理。
+        </Empty>
+      )}
+    </Card>
+  );
+}
+
+export function MandateCard({ au }: { au: GovernedAURead['au'] }) {
+  const mandates = Object.values(au.mandates);
+  return (
+    <Card title="有限授权">
+      {mandates.length ? (
+        <ul className="governance-records">
+          {mandates.map((item) => (
+            <li key={item.id}>
+              <h3>
+                {au.work[item.work_id]?.title ?? item.work_id} · {bindingName(au, item.binding_id)}
+              </h3>
+              <p>
+                {item.active ? '授权记录未撤销' : '已撤销'} · 仅内部文字记录 ·{' '}
+                {item.can_delegate ? '允许有限再委托' : '不可再委托'}。
+              </p>
+              <p className="form-note">动作与采用时仍核对全部祖先、当前职责、政策和期限。</p>
+              <details>
+                <summary>授权依据与版本</summary>
+                <p>
+                  {item.id} · v{item.version} · 职责 v{item.binding_version}
+                </p>
+                <p>父级 {item.parent_id ?? '当前治理者直接授予'}</p>
+              </details>
+              {item.active && (
+                <GovernanceButton kind="revoke_mandate" defaults={{ mandate_id: item.id }} />
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Empty title="尚无有限授权">责任绑定与工作不会自动产生行动权限。</Empty>
+      )}
+    </Card>
+  );
+}
+
+export function ResponsibilityWorkspace({ read }: { read: GovernedAURead }) {
+  const { au } = read;
+  const work = Object.values(au.work);
+  const attempts = Object.values(au.attempts),
+    results = Object.values(au.results);
+  const name = (bindingId: string) => bindingName(au, bindingId);
+  return (
+    <section className="governance-workspace" aria-label="责任与工作">
+      <p className="governance-boundary">受控内部记录 · 人类手工提交</p>
+      <AppointmentCard au={au} showHandoff />
       <Card title="内部工作" action={<GovernanceButton kind="create_work" primary />}>
         {work.length ? (
           <ul className="governance-records">
@@ -117,36 +169,7 @@ export function ResponsibilityWorkspace({ read }: { read: GovernedAURead }) {
           <Empty title="尚无内部工作">为有效责任成员创建工作，再单独授予文字记录授权。</Empty>
         )}
       </Card>
-      <Card title="有限授权">
-        {mandates.length ? (
-          <ul className="governance-records">
-            {mandates.map((item) => (
-              <li key={item.id}>
-                <h3>
-                  {au.work[item.work_id]?.title ?? item.work_id} · {name(item.binding_id)}
-                </h3>
-                <p>
-                  {item.active ? '授权记录有效' : '已撤销'} · 仅内部文字记录 ·{' '}
-                  {item.can_delegate ? '允许有限再委托' : '不可再委托'}。
-                </p>
-                <p className="form-note">动作与采用时仍核对全部祖先、当前职责、政策和期限。</p>
-                <details>
-                  <summary>授权依据与版本</summary>
-                  <p>
-                    {item.id} · v{item.version} · 职责 v{item.binding_version}
-                  </p>
-                  <p>父级 {item.parent_id ?? '当前治理者直接授予'}</p>
-                </details>
-                {item.active && (
-                  <GovernanceButton kind="revoke_mandate" defaults={{ mandate_id: item.id }} />
-                )}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Empty title="尚无有限授权">责任绑定与工作不会自动产生行动权限。</Empty>
-        )}
-      </Card>
+      <MandateCard au={au} />
       <Card title="文字提交与采用">
         {attempts.length ? (
           <ul className="governance-records">
