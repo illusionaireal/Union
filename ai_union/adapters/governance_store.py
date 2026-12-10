@@ -49,7 +49,7 @@ def command_in(cx, au_id, request_id):
 
 
 def sealed_observation_usage(cx, step):
-    """Return (usage, present) for the observation sealed when the step was observed.
+    """Load the sealed observation and project its usage to the step's counters.
 
     The payload is read through the validated WorkExecutionStore loader with the current step
     (which carries observed_sha256), so a changed payload digest, a changed request digest or a
@@ -61,7 +61,11 @@ def sealed_observation_usage(cx, step):
     if row is None:
         return None, False
     from .work_execution_store import WorkExecutionStore
-    return WorkExecutionStore.load_observed(cx, step).get('usage'), True
+    usage = WorkExecutionStore.load_observed(cx, step).get('usage')
+    if isinstance(usage, dict):
+        usage = {key: usage[key] for key in ('input_tokens', 'output_tokens')
+                 if type(usage.get(key)) is int and usage[key] >= 0}
+    return usage, True
 
 
 def merge_observed_usage(earlier, step, sealed_usage=None, observation_present=False):
