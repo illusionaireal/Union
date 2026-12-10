@@ -41,7 +41,7 @@ class ModeldDouble:
         if path.startswith("/v1/grants/"):
             return {"id": "grant-a", "au_id": self.au_id, "account_ref": "account-a", "model_ids": ["model-a"],
                     "revision": self.grant_revision, "revoked_at": "revoked" if self.revoked else None}
-        if method == "POST" and path == "/v1/requests":
+        if method == "POST" and path in ("/v1/requests", "/v1/wire-requests"):
             self.posts.append((path, copy.deepcopy(body)))
             assert body["id"] not in self.requests, "A model attempt was dispatched twice"
             self.requests[body["id"]] = copy.deepcopy(body)

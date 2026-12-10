@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createHash, webcrypto } from 'node:crypto';
+import { webcrypto } from 'node:crypto';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
@@ -138,7 +138,7 @@ it('starts a durable intent with one submission from the normal Work route', asy
   await screen.findByText('意图已接受');
   expect(api.coreWorkCommand).toHaveBeenCalledTimes(1);
   expect(vi.mocked(api.coreWorkCommand).mock.calls[0][0]).toMatchObject({
-    id: expect.stringMatching(new RegExp(`^intent-${createHash('sha256').update('au-1').digest('hex').slice(0, 24)}-[a-f0-9]{32}$`)),
+    id: expect.stringMatching(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/),
     kind: 'start_work_intent',
     data: { constraints: '', delivery_mode: 'automatic_text', material_version: 1 },
   });

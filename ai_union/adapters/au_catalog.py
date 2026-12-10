@@ -1,7 +1,7 @@
 """Validate a catalog locator, then choose the stored AU's supported profile."""
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 from pathlib import Path
 
 from ..engine import Rejected, identifier, require, validate_charter, validate_resources
@@ -20,17 +20,13 @@ LEGACY_TABLES = {
 }
 
 
-def _check_legacy_state(cx, organization_id):
+def _check_legacy_state(cx, organization_id, state):
     tables = {row[0] for row in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     require(LEGACY_TABLES.keys() <= tables, INCOMPATIBLE)
     schemas = LEGACY_TABLES | ({"commands": {"id", "payload", "receipt"}} if "commands" in tables else {})
     for table, columns in schemas.items():
         actual = {row[1] for row in cx.execute(f"PRAGMA table_info({table})")}
         require(columns <= actual, INCOMPATIBLE)
-    row = cx.execute("SELECT data FROM state WHERE id=1").fetchone()
-    require(row is not None, INCOMPATIBLE)
-    state = json.loads(row[0])
-    require(isinstance(state, dict), INCOMPATIBLE)
     require(state.get("id") == organization_id, "组织标识与登记目录不一致；请保留原记录并在宿主核对")
     require(state.get("runtime_profile", "legacy_v0") == "legacy_v0", INCOMPATIBLE)
     # Existing legacy state has no schema marker. Do not infer support for a
@@ -66,9 +62,9 @@ def check_legacy_runtime(cx, expected_id=None):
         au_id = identifier(state.get("id"))
         require(expected_id is None or expected_id == au_id, INCOMPATIBLE)
         if state.get("runtime_profile") == "core_v1":
-            CoreAUStore.read_in(cx, au_id)
+            CoreAUStore.read_in(cx, au_id, state=state)
             raise CoreError("unsupported_capability")
-        _check_legacy_state(cx, au_id)
+        _check_legacy_state(cx, au_id, state)
         return au_id
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
         raise Rejected(INCOMPATIBLE) from error
@@ -90,7 +86,8 @@ def allocated_directory(root, folder):
     return directory
 
 
-def resolve_directory(root, entry, *, creation=None):
+@contextmanager
+def read_au(root, entry, *, creation=None, history=False, verify=False):
     root = Path(root).resolve()
     identifier(entry["id"])
     require(isinstance(entry["folder"], str) and bool(entry["folder"]), INCOMPATIBLE)
@@ -103,8 +100,9 @@ def resolve_directory(root, entry, *, creation=None):
     database = directory / "state.sqlite3"
     require(directory.is_dir() and database.is_file(), INCOMPATIBLE)
     require(database.resolve() == database, INCOMPATIBLE)
-    try:
-        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=10)) as cx:
+    with ExitStack() as stack:
+        try:
+            cx = stack.enter_context(closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=10)))
             cx.execute("PRAGMA query_only=ON")
             cx.execute("BEGIN")
             row = cx.execute("SELECT data FROM state WHERE id=1").fetchone()
@@ -114,19 +112,26 @@ def resolve_directory(root, entry, *, creation=None):
             profile = state.get("runtime_profile", "legacy_v0")
             require(profile == entry.get("profile", "legacy_v0"), INCOMPATIBLE)
             if profile == "core_v1":
-                CoreAUStore.read_in(cx, entry["id"], creation=creation)
+                value = CoreAUStore.read_in(cx, entry["id"], state=state, creation=creation,
+                                            history=history, verify=verify)
             else:
                 require(profile == "legacy_v0", INCOMPATIBLE)
-                _check_legacy_state(cx, entry["id"])
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise Rejected(INCOMPATIBLE) from error
-    except sqlite3.DatabaseError as error:
-        if getattr(error, "sqlite_errorcode", None) in (
-                sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_SCHEMA):
+                _check_legacy_state(cx, entry["id"], state)
+                value = None
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
             raise Rejected(INCOMPATIBLE) from error
-        # Busy/I/O failures remain storage failures, not an invented identity verdict.
-        raise
-    return directory, profile
+        except sqlite3.DatabaseError as error:
+            if getattr(error, "sqlite_errorcode", None) in (
+                    sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_SCHEMA):
+                raise Rejected(INCOMPATIBLE) from error
+            # Busy/I/O failures remain storage failures, not an invented identity verdict.
+            raise
+        yield cx, directory, profile, value
+
+
+def resolve_directory(root, entry, *, creation=None, verify=False):
+    with read_au(root, entry, creation=creation, verify=verify) as (_, directory, profile, _):
+        return directory, profile
 
 
 def legacy_directory(root, entry):

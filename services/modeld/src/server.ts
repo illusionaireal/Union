@@ -159,8 +159,13 @@ export async function startService(options: {
             return json(value);
           }
         }
-        if (method === 'POST' && path === '/v1/requests') {
-          const result = journal.submit(await request.json() as InferenceInput);
+        if (method === 'POST' && (path === '/v1/requests' || path === '/v1/wire-requests')) {
+          const wire = path === '/v1/wire-requests'
+            ? new Uint8Array(await request.arrayBuffer()) : undefined;
+          let input: InferenceInput;
+          try { input = wire ? JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(wire)) : await request.json(); }
+          catch { throw new Rejected(400, 'invalid_request_json'); }
+          const result = journal.submit(input, wire);
           queueMicrotask(pump); return json(publicRequest(result.request), 202);
         }
         const match = path.match(/^\/v1\/requests\/([^/]+)(\/(events|cancel))?$/);

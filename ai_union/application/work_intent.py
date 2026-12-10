@@ -230,7 +230,7 @@ def command_grant(service, token, request, principal):
             else:
                 work = matched_work(state, request['data'])
                 step = candidate_step(work, decision_result(work, request['data']))
-                wire = WorkExecutionStore.load_request(cx, step)['wire_body']
+                WorkExecutionStore.load_request(cx, step)
         except (Rejected, KeyError, TypeError):
             return None, None
     if starting:
@@ -241,15 +241,14 @@ def command_grant(service, token, request, principal):
         except (Rejected, OSError, ServiceError):
             return None, None
     identity = (step['model_request_id'], step.get('request_sha256'))
-    if wire is None:  # Original controlled channels without a remote grant API.
-        return None, identity
     try:
         channel = service.transport
         if channel is None and service.transport_factory is not None:
             channel = service.transport_factory(request['organization_id'], step['connection'])
-        if channel is not None and channel.current_authorized(*identity) is True:
+        check = getattr(channel, 'current_authorized', None)
+        if check is not None and check(*identity) is True:
             return None, identity
-    except Exception:
+    except (Rejected, OSError, ServiceError):
         pass
     return None, None
 

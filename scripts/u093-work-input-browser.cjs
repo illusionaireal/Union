@@ -11,10 +11,17 @@ module.exports = async function inputJourney({page, auId, origin, get, stats, ch
   assert.equal(originalAU.status, 200);
   const originalSchema = originalAU.value.au.schema_version;
   const commands = [];
+  const transportFailures = [];
   const observe = request => {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/work/commands') commands.push(request.postDataJSON());
   };
   page.on('request', observe);
+  const failed = request => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.startsWith('/api/')) transportFailures.push({method: request.method(), pathname, failure: request.failure()?.errorText});
+    fs.writeFileSync(path.join(output, 'u093-transport.json'), JSON.stringify(transportFailures, null, 2));
+  };
+  page.on('requestfailed', failed);
   const read = async () => (await get(page, '/api/v1/work?organization_id=' + auId)).value;
   const command = async (kind, data) => {
     const state = await read();
@@ -103,8 +110,16 @@ module.exports = async function inputJourney({page, auId, origin, get, stats, ch
   await page.getByRole('button', {name: '刷新工作资料依据', exact: true}).click();
   await region.getByText('已正式采用', {exact: true}).nth(1).waitFor();
   await region.getByRole('button', {name: '继续补充输入', exact: true}).click();
-  await body.fill(pending); await region.getByLabel('补充依据', {exact: true}).fill('有限预算后保留未处理要求'); await submit.click();
+  await body.fill(pending); await region.getByLabel('补充依据', {exact: true}).fill('有限预算后保留未处理要求');
+  let droppedPreflight = false;
+  await page.route('**/api/session', async route => {
+    droppedPreflight = true;
+    await route.abort('connectionreset');
+  }, {times: 1});
+  await submit.click();
   await until(async () => (await read()).works.find(w => w.id === workId).inputs.length === 3, 'U093 pending input not retained');
+  check('U093 transient preflight failure still submits exactly one original input command', droppedPreflight
+    && commands.filter(c => c.kind === 'append_work_input').length === 3);
   work = (await read()).works.find(w => w.id === workId);
   check('U093 budget exhaustion still accepts input without new Work, extra inference or false consumption', work.inputs[2].status === 'received'
     && work.input_summary.pending === 1 && work.input_cursor === 2 && work.budget.used === 2 && (await stats()).inference_posts === before + 2);
@@ -124,6 +139,7 @@ module.exports = async function inputJourney({page, auId, origin, get, stats, ch
     await page.getByText('采用至输入 2', {exact: true}).isVisible()
     && await page.getByText(`原步骤 ${work.results[0].input_step_ref} · 本步附入 ${work.inputs[1].id}`, {exact: true}).isVisible());
   page.off('request', observe);
+  page.off('requestfailed', failed);
   fs.writeFileSync(path.join(output, 'u093-inputs.json'), JSON.stringify({scope: 'controlled React/core HTTP/SQLite/modeld/SDK', real_model_calls: 0,
     extra_inference_posts: 2, original_attempt_retained: true, accepted_inputs: 3, consumed_inputs: 2, pending_inputs: 1}, null, 2) + '\n');
 };
