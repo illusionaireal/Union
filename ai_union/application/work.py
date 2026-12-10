@@ -698,12 +698,16 @@ class WorkService:
                 return self.reject_step(directory, intent, request, principal, refusal)
         usage = None
         message = "原模型请求仍未确认；保留预约，不重新派发"
+        request_digest = original.get("request_sha256")
         try:
             channel = self.transport
             if channel is None and self.transport_factory is not None:
                 channel = self.transport_factory(request["organization_id"], original["connection"])
             require(channel is not None and hasattr(channel, "lookup"), "宿主通道不支持原请求查询")
-            usage = channel.lookup(original["model_request_id"])
+            if request_digest is None:
+                usage = channel.lookup(original["model_request_id"])
+            else:
+                usage = channel.lookup(original["model_request_id"], request_digest)
         except Exception:  # Absence/timeout/auth failure cannot prove no execution.
             pass
         with self.app.mutex:
@@ -716,9 +720,10 @@ class WorkService:
                 charter = state.pop("charter")
                 work = rules.records(state)["works"][request["data"]["work_id"]]
                 step = next(s for s in work["steps"] if s["step_ref"] == original["step_ref"])
-                require(step["model_request_id"] == original["model_request_id"], "原请求关联已变化")
+                require(step["model_request_id"] == original["model_request_id"]
+                        and step.get("request_sha256") == request_digest, "原请求关联已变化")
                 if isinstance(usage, dict) and step["status"] in ("reserved", "unknown"):
-                    message = "原模型请求已确认完成；保留用量，不采用恢复的正文"
+                    message = "原模型请求已确认结束；保留用量，不采用恢复的正文"
                     dispatch.settle(step, "not_adoptable", message, usage)
                     dispatch.event(self.store, cx, state, charter, request, principal, "reconciled")
                 value = dispatch.receipt(request, principal, state["version"], message=message,
