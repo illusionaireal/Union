@@ -422,11 +422,13 @@ def check_au_schemas(database, manifest, root):
 
 def preflight(directory, config):
     manifest = verify_directory(directory)
-    check_core_schemas(manifest, config)
     env = os.environ.copy()
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     env['PYTHONPATH'] = str(directory)
+    python = [str(config['python']), '-I', '-B', '-X', 'utf8', '-c']
+    no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     probe = """import sys, pathlib, importlib.metadata as m
+sys.path.insert(0, '.')
 assert sys.version_info >= (3, 11)
 for line in pathlib.Path('requirements-harness.lock').read_text().splitlines():
     if line.strip() and not line.startswith('#'):
@@ -434,18 +436,29 @@ for line in pathlib.Path('requirements-harness.lock').read_text().splitlines():
 import ai_union.server, ai_union.model_service
 assert pathlib.Path(ai_union.server.__file__).resolve().is_relative_to(pathlib.Path.cwd())
 """
-    result = subprocess.run([str(config['python']), '-I', '-B', '-X', 'utf8', '-c', 'import sys; sys.path.insert(0, "."); ' + probe],
-                            cwd=directory, env=env, capture_output=True, timeout=60,
-                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    result = subprocess.run([*python, probe], cwd=directory, env=env,
+                            capture_output=True, timeout=60, creationflags=no_window)
     require(result.returncode == 0, 'Candidate Python imports or locked dependencies failed preflight')
+    audit = """import json, pathlib, runpy, sys
+sys.path.insert(0, '.')
+# Older packages without a Core checker still go through the caller's manifest checks.
+check = runpy.run_path('scripts/release_package.py').get('check_core_schemas')
+if check is not None:
+    config = {'console_state': pathlib.Path(sys.argv[1]), 'modeld_config': pathlib.Path(sys.argv[2])}
+    check(json.load(sys.stdin), config)
+"""
+    result = subprocess.run([*python, audit, str(config['console_state']), str(config['modeld_config'])],
+                            cwd=directory, env=env, input=json.dumps(manifest), encoding='utf-8',
+                            capture_output=True, creationflags=no_window)
+    require(result.returncode == 0, 'Candidate rejected persisted AU or modeld state. Retain current code and data.')
     result = subprocess.run([str(config['bun']), '--version'], capture_output=True, text=True, timeout=10,
-                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                            creationflags=no_window)
     require(result.returncode == 0 and result.stdout.strip() == manifest['toolchain']['bun'], 'Bun version does not match release')
     # Existing host config validation is read-only: no credential generation, service launch or inference.
-    result = subprocess.run([str(config['python']), '-I', '-B', '-X', 'utf8', '-c',
+    result = subprocess.run([*python,
         'import sys; sys.path.insert(0, "."); from ai_union.model_service import ModelServiceClient; ModelServiceClient(sys.argv[1])',
         str(config['modeld_config'])], cwd=directory, env=env, capture_output=True, timeout=10,
-        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        creationflags=no_window)
     require(result.returncode == 0, 'Private model service configuration failed preflight')
     return manifest
 
