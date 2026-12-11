@@ -196,8 +196,8 @@ class CoreModelHTTPTests(GovernanceCase):
 
         def lose_first_submit_receipt(client, method, path, body=None, **kwargs):
             result = real_call(client, method, path, body, **kwargs)
-            if method == "POST" and path == "/v1/requests":
-                submissions.append(body)
+            if method == "POST" and path in ("/v1/requests", "/v1/wire-requests"):
+                submissions.append((path, body["id"], kwargs.get("wire_payload")))
                 if len(submissions) == 1:
                     raise ServiceError("controlled_loss_after_actual_http_acceptance")
             return result
@@ -251,9 +251,15 @@ class CoreModelHTTPTests(GovernanceCase):
         stats = self.stats()
         self.assertEqual(stats["real_model_calls"], 0)
         self.assertEqual(stats["inference_posts"], 2)
-        self.assertEqual(len(submissions), 2)
-        self.assertEqual(submissions[0]["id"], original["model_request_id"])
-        self.assertNotEqual(submissions[0]["id"], submissions[1]["id"])
+        first_submit, next_submit = submissions
+        first_path, first_id, first_wire = first_submit
+        next_path, next_id, _ = next_submit
+        self.assertEqual((first_path, next_path), ("/v1/wire-requests", "/v1/wire-requests"))
+        self.assertEqual(first_id, original["model_request_id"])
+        self.assertNotEqual(first_id, next_id)
+        self.assertIsInstance(first_wire, bytes)
+        self.assertEqual(json.loads(first_wire)["id"], first_id)
+        self.assertEqual(hashlib.sha256(first_wire).hexdigest(), original["request_sha256"])
         body = stats["calls"][1]["body"]
         self.assertFalse(body["store"])
         self.assertNotIn("previous_response_id", body)

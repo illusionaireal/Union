@@ -22,3 +22,5 @@ npm run test:resources
 首次探针使用了旧 attempt 索引投影。修正为公开 attempts 记录及成果正文 GET 后，原行为走通，公开能力状态仍为 unsupported。自动交付探针最初使用不符合业务资料 ID 合同的夹具，改为合法标识后通过。最小修复只更新 Responses 公开能力声明。
 
 [验证记录](validation.json)绑定基线、当前变更字节、受控检查和历史失败摘要。
+
+2026-12-11 [当前集成复验](wire-request-regression-20261211.md)记录了原预合并树的回执丢失探针超时、实发字节和原请求的核对，以及修正后的受控验证。

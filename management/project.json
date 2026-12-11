@@ -2659,6 +2659,13 @@
                     "from": "ready",
                     "to": "ready",
                     "note": "U-098/#52 受控候选，证据 evidence/U-098/README.md、contract.md 和 validation.json。回环 Responses 验证实际 Core HTTP、SQLite、modeld 与固定 SDK。在线采用与父卡验收以 Kanban 为准。"
+                },
+                {
+                    "at": "2026-12-11T14:55:08.903603Z",
+                    "actor": "Codex deployment/integration 01a26599-d13e-7690-b09b-c070cdc2736f",
+                    "from": "ready",
+                    "to": "ready",
+                    "note": "U-098/#52 在 PR #96 当前预合并树复现原请求恢复探针超时。探针改为核对封存请求的提交与原始字节摘要，受控验证见 evidence/U-098/wire-request-regression-20261211.md。候选采用待独立工程复核和当前 CI。"
                 }
             ],
             "claim": null
