@@ -7,6 +7,14 @@
 - 第二批和第三批的合并预演分别应用同一发布脚本，SHA-256 为 `5535c50c46fb5ad370f085cf8cd75b0e74bc614c788195eb32d2fb9a131cd3e1`。第二批树为 `d28df033bb1b13061aadd51abf321b071424d8a2`，第三批树为 `5b7d6b46c21d7a28118cbf2d218f569f06b54190`。两组中 65,537 字节的正常导入均在回滚时被目标版本拒绝并保留指针，65,536 字节均允许切换。四组的 AU 和 catalog 数据库摘要一致，回环模型调用为零。两组有效回执的 SHA-256 均为 `bb0ec155b9a5c5ee79154dec3dff9d3fba23afe9bb97bd72185ab128456f70b9`。
 - Python 3.12.10 的定向发布检查 22/22 通过，日志 SHA-256 `c194ccd33d1e61ff785b236451f497ee0080069b59bead7cc6e50aa5e3d41f4f`。Node 24.19.0 的 `npm run check` 通过，日志 SHA-256 `84882fe771fc64dc4e68c40c60d42fb525b678b4861e5bfd360d0ab5b6b65d91`。管理视图重建及 37 项管理测试通过。
 - Bun 1.4.2 以固定 SDK `805a42ffaa56b29a88baef87c7567f1ab9a40a8f` 构建，modeld 90/90 通过，日志 SHA-256 `adfeadb1f33137a3b1c7464ac7f3f0a601046ef6f1e79b10a57a33864fa30f04`。首次依赖安装受 Windows 路径长度限制，改用较短路径的固定源码快照后通过。实际构建包的临时安装、登录、切换与回滚通过 5/5 检查，回执 SHA-256 `35da7560710fb12a44ed1d7cc81ef0af0529a6440c9b47ebc8767e442a03deff`。
-- 首轮 Python 全量中，旧 Harness CLI 重启用例的子进程超过 20 秒，日志 SHA-256 `6958a0027e85fbbff08472e2339ebd61cd2859c8b5ed0238bc133d3167298ef6`。复跑通过。最终发布工具字节的 Python 全量运行 1,004 项，10 跳过、0 失败，日志 SHA-256 `a997af4b2deddff5315e3d51298ebca87bc1b250e01578d8021e1f51b6675a07`。
+- 首轮 Python 全量中，旧 Harness CLI 重启用例的子进程超过 20 秒，日志 SHA-256 `6958a0027e85fbbff08472e2339ebd61cd2859c8b5ed0238bc133d3167298ef6`。复跑通过。PR #110 初始提交 `ab34de6d4a4bd357c1c3e069f401e226a504d1ce` 的本机 Python 全量运行 1,004 项，10 跳过、0 失败，日志 SHA-256 `a997af4b2deddff5315e3d51298ebca87bc1b250e01578d8021e1f51b6675a07`。
 
 值守运行 `20261211T170008392784Z`。实施 actor 为 Codex 会话 `01a2660c-4005-7f53-8737-70844e289a96`。在线成员为 `codex-home-coordinator / 89f4c1c1-329a-4b54-ad37-235cf061e9a8`。采用前由非实施工程角色复核发布和数据保护边界，并核对该提交的 CI。
+
+## Windows 短路径复验
+
+PR #110 初始提交的浏览器作业 `150180970971` 等待工作台启动超过 30 秒，同一提交的作业 `150183722872` 重跑通过。两个 Windows Python 作业 `150180363131` 和 `150180972521` 均在早期包的模块来源预检失败，日志 SHA-256 分别为 `5897c0de2c5ff5a54d8f7248fb156aa73c64d076f6c7f77a6b41f8e142208d0f` 和 `4731b3a64d8fe97e6954667dd27adb60b8ab43d91d901952d1e563efb5cdfbca`。
+
+本机以 Windows 短路径设置临时安装目录，原预检同样拒绝。模块路径经 `resolve()` 得到长路径，工作目录仍是短路径。失败日志 SHA-256 为 `8ee57c40690d108fe191794570235e6e3f17cd517521204a96e3551f976cb0ef`，长路径对照通过。统一解析两侧路径后，长、短路径各 22 项发布检查通过，日志 SHA-256 分别为 `4e66a9aabf2a52b0195ab9a7ff3f52a27f685968f951c180bc57f8feee4dcfa5` 和 `626d31fb59bc57fb9c36149ce3c6710676e782d2b830eaba0e46a7d39f3dd8ce`。
+
+修正后以发布脚本 SHA-256 `eff997f0707d403ed559db1fc9d4df8a8bdb6040b5c8ba019ea92fcdce831225` 重跑第二、三批回滚对照，结果与上方回执相同。实际构建包安装、登录、切换及回滚 5/5，回执 SHA-256 `162cbc8e53ab0e0b2d84fb0eab25994b2e7efca733d1121b4f6137dbd77af8ff`。`npm run check` 通过，日志 SHA-256 `a6006cb2c521dbc2598561458f5f78cfebe1f990d4cf1d1c92a42ff5adee5c04`。Python 全量运行 1,004 项，10 跳过、0 失败，日志 SHA-256 `a8eef357efc8ecf761a09611fa6dfad46db605f0fc1154e48cdcd941c5643c62`。

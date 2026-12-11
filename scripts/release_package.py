@@ -434,7 +434,7 @@ for line in pathlib.Path('requirements-harness.lock').read_text().splitlines():
     if line.strip() and not line.startswith('#'):
         package, version = line.split('=='); assert m.version(package) == version, package
 import ai_union.server, ai_union.model_service
-assert pathlib.Path(ai_union.server.__file__).resolve().is_relative_to(pathlib.Path.cwd())
+assert pathlib.Path(ai_union.server.__file__).resolve().is_relative_to(pathlib.Path.cwd().resolve())
 """
     result = subprocess.run([*python, probe], cwd=directory, env=env,
                             capture_output=True, timeout=60, creationflags=no_window)
