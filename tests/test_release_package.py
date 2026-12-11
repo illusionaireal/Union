@@ -3,6 +3,7 @@ import copy
 import json
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -20,8 +21,8 @@ class ReleasePackageTests(unittest.TestCase):
                        'modeld_config': self.root / 'private' / 'modeld.json',
                        'python': Path(__import__('sys').executable), 'bun': self.root / 'bun', 'console_port': 8766}
 
-    def package(self, release_id='candidate-a', content=b'candidate-a', extra=None, manifest_change=None):
-        payload = {'ai_union/__init__.py': content}
+    def package(self, release_id='candidate-a', content=b'candidate-a', extra=None, manifest_change=None, *, files=None):
+        payload = {'ai_union/__init__.py': content} | (files or {})
         manifest = {'schema_version': 1, 'release_id': release_id, 'git_baseline': '0' * 40,
                     'source_state': 'controlled', 'toolchain': {'bun': '1.4.2'},
                     'files': {p: {'size': len(b), 'sha256': release.digest(b)} for p, b in payload.items()}}
@@ -101,6 +102,47 @@ class ReleasePackageTests(unittest.TestCase):
             release.activate('candidate-a', self.config, stopped=True)
             self.assertEqual(release.selected(self.config).name, 'candidate-a')
         self.assertEqual(latest.read_bytes(), b'new reservations and unknown request records')
+
+    def test_rollback_and_launch_require_target_code_to_accept_existing_state(self):
+        self.config['bun'] = Path(sys.executable)
+        modeld = self.config['modeld_config']
+        modeld.parent.mkdir()
+        modeld.write_text('{"state_directory":"state"}', encoding='utf-8')
+        state = self.config['console_state']
+        state.mkdir()
+        material = state / 'material.txt'
+        material.write_bytes(b'x' * 65536)
+        for candidate, limit in (('early', None), ('old', 65536), ('current', 524288)):
+            target_check = '' if limit is None else f'''class ReleaseError(Exception):
+    pass
+
+
+def check_core_schemas(manifest, config):
+    if (config['console_state'] / 'material.txt').stat().st_size > {limit}:
+        raise ReleaseError('Material exceeds target limit')
+'''
+            files = {'ai_union/server.py': b'', 'requirements-harness.lock': b'',
+                     'ai_union/model_service.py': b'def ModelServiceClient(config): pass\n',
+                     'scripts/release_package.py': target_check.encode('utf-8')}
+            archive = self.package(candidate, content=b'', files=files, manifest_change=lambda manifest: manifest.update(
+                core_schemas={'auth': 2, 'catalog': 1}, toolchain={'bun': f'Python {sys.version.split()[0]}'}))
+            release.install(archive, self.config)
+
+        self.assertEqual(release.activate('early', self.config, stopped=True)['release_id'], 'early')
+        release.activate('current', self.config, stopped=True)
+        self.assertEqual(release.activate('old', self.config, stopped=True)['release_id'], 'old')
+        material.write_bytes(b'x' * 65537)
+        before = material.read_bytes()
+        with self.assertRaisesRegex(release.ReleaseError, 'persisted AU or modeld state'):
+            release.run('console', self.config)
+
+        release.activate('current', self.config, stopped=True)
+        pointer = self.config['installation_root'] / 'current.json'
+        before_pointer = pointer.read_bytes()
+        with self.assertRaisesRegex(release.ReleaseError, 'persisted AU or modeld state'):
+            release.activate('old', self.config, stopped=True)
+        self.assertEqual(pointer.read_bytes(), before_pointer)
+        self.assertEqual(material.read_bytes(), before)
 
     def test_pointer_replace_failure_preserves_original_and_removes_temporary_pointer(self):
         release.install(self.package(), self.config)
