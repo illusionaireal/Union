@@ -111,7 +111,7 @@ class WorkHttpChainTests(ModelAccessCase):
                 if w["id"] == "work-http"][0]
         self.assertEqual(len(card["results"]), 1)
         self.assertEqual(card["results"][0]["status"], "candidate")
-        self.assertTrue(any(entry[0] == "POST" and entry[1] == "/v1/requests" for entry in ModeldDouble.seen))
+        self.assertTrue(any(entry[:2] == ("POST", "/v1/wire-requests") for entry in ModeldDouble.seen))
 
 
 if __name__ == "__main__":

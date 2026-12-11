@@ -1,10 +1,10 @@
 """One durable creation workflow; profile selects an explicit storage contract."""
 import json
 import sqlite3
+from contextlib import contextmanager, ExitStack
 
-from ..adapters.au_catalog import allocated_directory, resolve_directory
+from ..adapters.au_catalog import allocated_directory, read_au
 from ..adapters.core_au_store import CoreAUStore
-from ..adapters.core_au_store import INCOMPATIBLE as AUDIT_INCOMPATIBLE
 from ..adapters.creation_catalog import CreationCatalog
 from ..adapters.legacy_au_store import LegacyAUStore
 from ..domain.creation import valid_principal
@@ -64,27 +64,25 @@ class CreationService:
                 self.catalog.save_receipt(intent, receipt)
             return receipt
 
-    def read(self, session, au_id):
+    def read(self, session, au_id, *, history=False):
+        with self.read_snapshot(session, au_id, history=history) as (_, value, _):
+            return value
+
+    @contextmanager
+    def read_snapshot(self, session, au_id, *, history=False):
         principal = self.principal(session)
         try:
             identifier(au_id)
         except Rejected as error:
             raise CoreError("invalid_request", str(error)) from error
         entry, intent = self.catalog.located_entry(au_id)
-        # Keep the two failures distinguishable: a catalogue/directory resolution failure
-        # means the record cannot be located consistently (a session listing may skip it),
-        # while a stored-creation/audit mismatch must keep surfacing as an audit failure.
-        # CoreAUStore validates the stored creation *inside* resolve_directory, so the two
-        # are told apart by which store rejected the record.
-        try:
-            directory, profile = resolve_directory(self.app.root, entry, creation=intent)
-            require(profile == "core_v1", "AU profile 不兼容")
-        except Rejected as error:
-            if str(error) == AUDIT_INCOMPATIBLE:
-                raise CoreError("incompatible_state", "AU 目录或治理记录不完整或不兼容；请保留原记录核对") from error
-            raise CoreError("incompatible_state", RESOLUTION_INCOMPATIBLE) from error
-        try:
-            result = self.core.read(directory, au_id, creation=intent)
-        except Rejected as error:
-            raise CoreError("incompatible_state", "AU 目录或治理记录不完整或不兼容；请保留原记录核对") from error
-        return self.app.governance.project(result, principal)
+        with ExitStack() as stack:
+            try:
+                cx, _, profile, result = stack.enter_context(
+                    read_au(self.app.root, entry, creation=intent, history=history))
+                require(profile == "core_v1", "AU profile 不兼容")
+            except CoreError:
+                raise
+            except Rejected as error:
+                raise CoreError("incompatible_state", RESOLUTION_INCOMPATIBLE) from error
+            yield cx, self.app.governance.project(result, principal), principal

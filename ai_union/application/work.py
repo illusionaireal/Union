@@ -6,7 +6,7 @@ import json
 
 from ..adapters import documents
 from ..adapters.core_au_store import CoreAUStore, encoded
-from ..adapters.governance_store import commands_in
+from ..adapters.governance_store import command_in
 from ..adapters.work_context_store import WorkContextStore
 from ..domain import governance, work as rules, work_inputs as input_rules
 from ..engine import identifier, now
@@ -37,8 +37,10 @@ class WorkService:
             identifier(au_id)
         except (Rejected, TypeError) as error:
             raise CoreError("invalid_request", str(error)) from error
-        value = self.app.core_au(token, au_id)
-        principal = self.app.creation.principal(self.app.session(token))
+        with self.app.creation.read_snapshot(self.app.session(token), au_id) as (cx, value, principal):
+            return self._projection(cx, value, principal)
+
+    def _projection(self, cx, value, principal):
         state = value["au"]
         models = state.get("model_access") or {}
         default = (models.get("connections") or {}).get(models.get("default_connection_id") or "")
@@ -46,18 +48,18 @@ class WorkService:
         can_start = can_manage_results and default is not None and default["enabled"]
         works = rules.projection(state, instance=self.app.instance)
         from .work_events import readable_connection
+        from .work_recovery import recovery_projection
+        can_observe = governance.reader_role(state, principal) == 'governor'
         for item in works:
             item["materials"] = self.materials(item["materials_root"], state, rules.records(state)['works'][item['id']])
-            from .work_recovery import recovery_projection
-            recovery_projection(self, state, item, can_manage_results)
+            recovery_projection(self, cx, state, item, can_manage_results)
             for step in item['steps']:
-                step['can_observe'] = (governance.reader_role(state, principal) == 'governor'
-                                       and readable_connection(state, step))
+                step['can_observe'] = can_observe and readable_connection(state, step)
         usage = {"input_tokens": 0, "output_tokens": 0}
         for item in works:
             for key in usage:
                 usage[key] += item["usage"][key]
-        return {"protocol": rules.PROTOCOL, "organization_id": au_id, "version": state["version"],
+        return {"protocol": rules.PROTOCOL, "organization_id": state["id"], "version": state["version"],
                 "access": {"principal_id": principal, "can_start": can_start,
                            "can_append_input": input_rules.can_append(state, principal),
                            "can_read_inputs": input_rules.can_read(state, principal),
@@ -112,8 +114,6 @@ class WorkService:
                     and len(encoded(request)) <= 200000, "命令格式无效或过大")
         except (Rejected, TypeError, ValueError) as error:
             raise CoreError("invalid_request", str(error)) from error
-        if request['kind'] == 'start_work_intent':
-            intent_rules.validate_start_id(request['organization_id'], request['id'])
         grant = None
         if request['kind'] in ('start_work_intent', 'decide_work_intent'):
             previous, grant = work_intent.command_grant(self, token, request, principal)
@@ -273,17 +273,16 @@ class WorkService:
         if not attempt or attempt["status"] != "running" or not steps or any(
                 s["status"] in ("reserved", "unknown") for s in steps):
             return
-        saved = commands_in(cx, state["id"])
         last = steps[-1]
         for loop in work.get("loops", []):
-            parent = saved.get(loop["command_id"])
+            parent = command_in(cx, state['id'], loop['command_id'])
             if not parent or parent["request"]["kind"] != "run_loop" or parent["request"]["data"] != {"work_id": work["id"]}:
                 continue
             receipt = parent["value"]
             if receipt["status"] != "succeeded" or receipt.get("result") is not True:
                 continue
             command_id = loop["command_id"] + "-t" + str(receipt.get("turns"))
-            step_receipt = saved.get(command_id, {}).get("value", {})
+            step_receipt = (command_in(cx, state['id'], command_id) or {}).get('value', {})
             if (last.get("command_id") == command_id and last["status"] == "used"
                     and result["id"] == "result-" + command_id.replace("-", "")[:12]
                     and step_receipt.get("status") == "succeeded" and step_receipt.get("result") is True

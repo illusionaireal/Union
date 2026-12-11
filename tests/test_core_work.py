@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -411,7 +412,7 @@ class CoreWorkTests(ModelAccessCase):
                     au_id = parse_qs(route.query).get("au_id", [None])[0]
                     cancellations.append((request_id, au_id))
                     return {"id": request_id, "au_id": au_id, "state": "cancel_requested"}
-                if method == "POST" and route.path == "/v1/requests":
+                if method == "POST" and route.path == "/v1/wire-requests":
                     return super().call(method, path, body, **kwargs)
                 return provider.call(method, path, body, **kwargs)
 
@@ -715,6 +716,45 @@ class CoreWorkTests(ModelAccessCase):
         old, current = card["attempts"][0], card["attempts"][1]
         self.assertEqual((old["steps"], old["tool_calls"]), (1, 1), "a settled attempt keeps its own counts")
         self.assertEqual((current["steps"], current["tool_calls"]), (0, 0))
+
+    def test_work_read_does_not_rescan_step_or_tool_history_for_each_attempt(self):
+        self.work_with_listing()
+        self.prepare_materials()
+        for _ in range(4):
+            attempt_id = self.start_attempt()
+            self.assertEqual(self.reserve()[1]['receipt']['status'], 'succeeded')
+            self.assertEqual(self.invoke({'work_id': 'work-overview', 'tool': 'list_documents',
+                                          'arguments': {}})[1]['receipt']['status'], 'succeeded')
+            _, value, _ = self.work_command(self.au_id, 'finish_attempt', {
+                'work_id': 'work-overview', 'attempt_id': attempt_id, 'outcome': 'failed',
+                'reason': 'Keep the original reservation and attempt history'})
+            self.assertEqual(value['receipt']['status'], 'succeeded', value)
+
+        class History(list):
+            passes = 0
+
+            def __iter__(self):
+                self.passes += 1
+                return super().__iter__()
+
+        original = self.app.governance.project
+        histories = {}
+
+        def with_counted_history(*args, **kwargs):
+            value = original(*args, **kwargs)
+            work = value['au']['work_runtime']['works']['work-overview']
+            for field in ('steps', 'tool_calls'):
+                work[field] = histories[field] = History(work[field])
+            return value
+
+        with patch.object(self.app.governance, 'project', side_effect=with_counted_history):
+            work = self.works()['works'][0]
+        self.assertEqual([(attempt['steps'], attempt['tool_calls']) for attempt in work['attempts']], [(1, 1)] * 4)
+        self.assertEqual(len(work['steps']), 4)
+        self.assertEqual(len(work['tool_calls']), 4)
+        self.assertEqual(work['budget'], {'max_calls': 4, 'reserved': 4, 'used': 0})
+        self.assertTrue(all(not attempt['recovery']['eligible'] for attempt in work['attempts']))
+        self.assertEqual({field: history.passes for field, history in histories.items()}, {'steps': 1, 'tool_calls': 1})
 
     def with_transport(self, *responses):
         self.app.work.transport = FakeTransport(list(responses))

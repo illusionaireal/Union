@@ -76,11 +76,12 @@ class ModelServiceClient:
             self.tokens[role] = token
         require(self.tokens['admin'] != self.tokens['worker'], '模型服务管理与执行凭据必须分离')
 
-    def call(self, method, path, body=None, *, admin=False, timeout=10):
+    def call(self, method, path, body=None, *, admin=False, timeout=10, wire_payload=None):
         connection = http.client.HTTPConnection(self.parts.hostname, self.parts.port, timeout=timeout)
         try:
-            connection.request(method, path, None if body is None else encoded(body).encode('utf-8'),
-                {'Authorization': 'Bearer ' + self.tokens['admin' if admin else 'worker'], 'Content-Type': 'application/json'})
+            payload = wire_payload if wire_payload is not None else None if body is None else encoded(body).encode('utf-8')
+            headers = {'Authorization': 'Bearer ' + self.tokens['admin' if admin else 'worker'], 'Content-Type': 'application/json'}
+            connection.request(method, path, payload, headers)
             response = connection.getresponse()
             data = response.read(16 * 1024 * 1024 + 1)
             if len(data) > 16 * 1024 * 1024:

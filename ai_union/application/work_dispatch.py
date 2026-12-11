@@ -6,7 +6,7 @@ import uuid
 from ..adapters import documents
 from ..adapters.core_au_store import encoded
 from ..adapters.work_context_store import WorkContextStore
-from ..adapters.governance_store import commands_in
+from ..adapters.governance_store import command_in
 from ..domain import work_recovery as ownership
 from ..domain import work as rules
 from ..engine import now
@@ -108,8 +108,7 @@ def next_request(service, cx, state, request, principal, loop):
             and original_loop['principal_id'] == principal
             and request['id'] in [original['id'] + '-t' + str(index + 1) for index in range(loop['turn_cap'])],
             '原循环下一步身份不匹配')
-    commands = commands_in(cx, state['id'])
-    saved = commands.get(request['id'])
+    saved = command_in(cx, state['id'], request['id'])
     step = next((value for value in work.get('steps', []) if value.get('command_id') == request['id']), None)
     if step is not None:
         frozen = child_snapshot(cx, step, request, loop)['request']
@@ -122,7 +121,7 @@ def next_request(service, cx, state, request, principal, loop):
         raise LoopChildConflict('原循环子命令标识已被其他请求占用')
     attempt = rules.active_attempt(work, service.app.instance)
     require(attempt['id'] == loop.get('attempt_id'), '原循环执行归属已变化')
-    require(compatible_since(cx, state, request['base_version'], commands=commands),
+    require(compatible_since(cx, state, request['base_version']),
             'AU 版本已变化；原循环仅能接续低影响输入收存，须核对其他变化')
     result = copy.deepcopy(request)
     result['base_version'] = state['version']
@@ -130,14 +129,12 @@ def next_request(service, cx, state, request, principal, loop):
 
 
 
-def compatible_since(cx, state, version, *, commands=None, allow_additional=None):
+def compatible_since(cx, state, version, *, allow_additional=None):
     if version == state['version']:
         return True
-    if commands is None:
-        commands = commands_in(cx, state['id'])
     for command_id, kind in cx.execute(
             'SELECT command_id,kind FROM governance_events WHERE version>? ORDER BY version', (version,)):
-        command = commands.get(command_id)
+        command = command_in(cx, state['id'], command_id)
         if command is None or command['request']['kind'] != kind or command['value']['status'] != 'succeeded':
             return False
         if kind != 'append_work_input' and not (allow_additional and allow_additional(command['request'])):

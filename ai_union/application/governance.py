@@ -2,7 +2,7 @@
 import copy
 import time
 
-from ..adapters.au_catalog import resolve_directory
+from ..adapters.au_catalog import read_au, resolve_directory
 from ..adapters.core_au_store import CoreAUStore, encoded
 from ..adapters.governance_store import GovernanceStore
 from ..domain import governance as rules
@@ -132,5 +132,8 @@ class GovernanceService:
             identifier(request_id)
         except Rejected as error:
             raise CoreError("invalid_request", str(error)) from error
-        directory, intent = self.locate(au_id)
-        return self.store.receipt(directory, au_id, request_id, principal, intent)
+        entry, intent = self.app.creation.catalog.located_entry(au_id)
+        with read_au(self.app.root, entry, creation=intent) as (cx, _, profile, _):
+            if profile != 'core_v1':
+                raise CoreError('unsupported_capability', '此接口仅支持核心 V1 AU')
+            return self.store.receipt_in(cx, au_id, request_id, principal)
