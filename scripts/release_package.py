@@ -439,18 +439,6 @@ assert pathlib.Path(ai_union.server.__file__).resolve().is_relative_to(pathlib.P
     result = subprocess.run([*python, probe], cwd=directory, env=env,
                             capture_output=True, timeout=60, creationflags=no_window)
     require(result.returncode == 0, 'Candidate Python imports or locked dependencies failed preflight')
-    audit = """import json, pathlib, runpy, sys
-sys.path.insert(0, '.')
-# Older packages without a Core checker still go through the caller's manifest checks.
-check = runpy.run_path('scripts/release_package.py').get('check_core_schemas')
-if check is not None:
-    config = {'console_state': pathlib.Path(sys.argv[1]), 'modeld_config': pathlib.Path(sys.argv[2])}
-    check(json.load(sys.stdin), config)
-"""
-    result = subprocess.run([*python, audit, str(config['console_state']), str(config['modeld_config'])],
-                            cwd=directory, env=env, input=json.dumps(manifest), encoding='utf-8',
-                            capture_output=True, creationflags=no_window)
-    require(result.returncode == 0, 'Candidate rejected persisted AU or modeld state. Retain current code and data.')
     result = subprocess.run([str(config['bun']), '--version'], capture_output=True, text=True, timeout=10,
                             creationflags=no_window)
     require(result.returncode == 0 and result.stdout.strip() == manifest['toolchain']['bun'], 'Bun version does not match release')
@@ -463,13 +451,42 @@ if check is not None:
     return manifest
 
 
+def checked_manifest(directory, config):
+    """Use the target's reader for sealed executions, retaining legacy compatibility gates."""
+    from ai_union.adapters.work_execution_store import WORK_EXECUTION_FORMAT
+    manifest = preflight(directory, config)
+    if 'scripts/release_package.py' not in manifest['files']:
+        check_core_schemas(manifest, config)
+        return manifest
+
+    audit = """import json, pathlib, runpy, sys
+sys.path.insert(0, '.')
+check = runpy.run_path('scripts/release_package.py').get('check_core_schemas')
+if check is not None:
+    config = {'console_state': pathlib.Path(sys.argv[1]), 'modeld_config': pathlib.Path(sys.argv[2])}
+    manifest = json.load(sys.stdin)
+    check(manifest, config)
+    if manifest.get('core_work_execution'):
+        from ai_union.adapters.work_execution_store import WORK_EXECUTION_FORMAT
+        if WORK_EXECUTION_FORMAT == manifest['core_work_execution']:
+            print(WORK_EXECUTION_FORMAT)
+"""
+    result = subprocess.run([str(config['python']), '-I', '-B', '-X', 'utf8', '-c', audit,
+                             str(config['console_state']), str(config['modeld_config'])],
+                            cwd=directory, input=json.dumps(manifest), encoding='utf-8',
+                            capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    require(result.returncode == 0, 'Candidate rejected persisted AU or modeld state. Retain current code and data.')
+    if manifest.get('core_work_execution') != WORK_EXECUTION_FORMAT or result.stdout.strip() != WORK_EXECUTION_FORMAT:
+        check_core_schemas(manifest, config)
+    return manifest
+
+
 def activate(release_id, config, *, stopped=False):
     require(stopped, 'Stop both services and confirm in-flight state before code switching (--services-stopped)')
     root = config['installation_root']
     with operation_lock(root):
         target = root / 'releases' / name(release_id)
-        manifest = preflight(target, config)
-        check_core_schemas(manifest, config)
+        manifest = checked_manifest(target, config)
         require(manifest['release_id'] == release_id, 'Installed release ID mismatch')
         current = root / 'current.json'
         previous = None
@@ -500,8 +517,7 @@ def selected(config):
 
 def run(component, config):
     directory = selected(config)
-    manifest = preflight(directory, config)
-    check_core_schemas(manifest, config)
+    checked_manifest(directory, config)
     env = os.environ.copy()
     env.update(PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(directory), UNION_MODELD_CONFIG=str(config['modeld_config']))
     if component == 'console':
