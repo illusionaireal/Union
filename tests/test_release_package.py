@@ -144,6 +144,34 @@ def check_core_schemas(manifest, config):
         self.assertEqual(pointer.read_bytes(), before_pointer)
         self.assertEqual(material.read_bytes(), before)
 
+    def test_only_a_capable_target_can_replace_the_callers_older_reader(self):
+        self.config['bun'] = Path(sys.executable)
+        files = {'ai_union/server.py': b'def main(): pass\n', 'requirements-harness.lock': b'',
+                 'ai_union/model_service.py': b'def ModelServiceClient(config): pass\n',
+                 'ai_union/adapters/work_execution_store.py': b'WORK_EXECUTION_FORMAT = "sealed-utf8-v1"\n'}
+        checker = b'def check_core_schemas(manifest, config): pass\n'
+        for candidate, script, fmt in (('current', checker, 'sealed-utf8-v1'),
+                                       ('legacy', checker, None),
+                                       ('unchecked', b'', 'sealed-utf8-v1'),
+                                       ('mismatch', checker, 'other-format')):
+            def declare(manifest):
+                manifest['toolchain'] = {'bun': f'Python {sys.version.split()[0]}'}
+                if fmt:
+                    manifest['core_work_execution'] = fmt
+            archive = self.package(candidate, content=b'', manifest_change=declare,
+                                   files=files | {'scripts/release_package.py': script})
+            release.install(archive, self.config)
+
+        with patch.object(release, 'check_core_schemas', side_effect=release.ReleaseError('older reader')):
+            release.activate('current', self.config, stopped=True)
+            self.assertEqual(release.run('console', self.config), 0)
+            pointer = self.config['installation_root'] / 'current.json'
+            before = pointer.read_bytes()
+            for candidate in ('legacy', 'unchecked', 'mismatch'):
+                with self.subTest(candidate=candidate), self.assertRaisesRegex(release.ReleaseError, 'older reader'):
+                    release.activate(candidate, self.config, stopped=True)
+                self.assertEqual(pointer.read_bytes(), before)
+
     def test_pointer_replace_failure_preserves_original_and_removes_temporary_pointer(self):
         release.install(self.package(), self.config)
         root = self.config['installation_root']
