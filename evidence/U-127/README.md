@@ -2,6 +2,8 @@
 
 [2026-12-10 第一批封存用量复核](batch1-sealed-usage-20261210.md)
 
+[2026-12-13 PR #110 跨版本切换与启动独立复核（#83）](cross-version-review/README.md)
+
 2026-11-29，实施者为 Codex 当前会话；在线看板成员为 HOME-GOOSE。基线 `4d1c946`，改动留在独立 checkout，未合并或部署。在线 #82 为 `progress` v3；#22 已完成，#45 为 `ready` v4、依赖已完成，但按 P0 整改顺序暂不开工。
 
 - [100 步 HTTP/SQLite 回归](../../tests/test_work_dispatch.py#L31)：常规 Work GET 不扫描治理命令、事件或资料表；成功步仅保留预约与采用两份治理快照。启动和发布预检仍执行完整审计；原命令重放只校验其回执。
