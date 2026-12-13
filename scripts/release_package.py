@@ -501,9 +501,14 @@ def run(component, config):
     process = subprocess.Popen(args, cwd=directory, env=env, start_new_session=True,
                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     received = []
-    def stop_local(signum=None, frame=None):
-        if signum is not None:
+
+    def request_stop(signum, frame):
+        # A signal can interrupt wait() while it owns the child wait lock.
+        # Reap only from the normal control flow, never from the handler.
+        if not received:
             received.append(signum)
+
+    def stop_local():
         if process.poll() is not None:
             return
         if os.name == 'nt':
@@ -519,10 +524,16 @@ def run(component, config):
             except ProcessLookupError:
                 pass
         process.wait(timeout=10)
-    previous = {s: signal.signal(s, stop_local) for s in (signal.SIGINT, signal.SIGTERM)}
+    previous = {s: signal.signal(s, request_stop) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
-        result = process.wait()
-        return 128 + received[0] if received else result
+        while not received:
+            try:
+                result = process.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                continue
+            if not received:
+                return result
+        return 128 + received[0]
     finally:
         try:
             stop_local()
