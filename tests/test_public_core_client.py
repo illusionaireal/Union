@@ -393,7 +393,7 @@ class PublicWorkClientHost(PublicCoreHost):
 
     def prepare_work_au(self):
         request = creation("work-au")
-        request["data"]["charter"].update(allowed_operations=["create_work"], allowed_tools=["produce_artifact"])
+        request["data"]["charter"].update(allowed_operations=["create_work"], allowed_tools=[])
         request["data"]["resources"]["max_calls"] = 4
         self.creation_receipt = self.create(self.client, request)
         self.au_id = self.creation_receipt["organization_id"]
@@ -403,6 +403,8 @@ class PublicWorkClientHost(PublicCoreHost):
             "unavailability": {"mode": "exit_after_timeout", "timeout_seconds": 3600},
         }, "reason": "Synthetic public command acceptance only"}, "governance-adopt")
         self.command("governance", "activate_governance", {"reason": "Internal controlled records only"}, "governance-activate")
+        self.command("governance", "amend_charter", {"charter": self.view()['au']['charter'] | {'allowed_tools': ['read_document']},
+                     "reason": "Permit the supported read-only tool"}, "governance-read-tools")
         self.grants["/v1/grants/grant-public"] = {
             "id": "grant-public", "au_id": self.au_id, "revision": 1,
             "revoked_at": None, "model_ids": ["synthetic-model"],
@@ -432,8 +434,8 @@ class PublicWorkClientHost(PublicCoreHost):
                     "member_name": "Synthetic responsible AI", "member_id": "member-" + suffix,
                     "binding_id": "binding-" + suffix, "mandate_id": "mandate-" + suffix,
                     "definition_id": "definition-" + suffix, "connection_id": "connection-public",
-                    "expected_revision": 1, "materials_root": None, "max_calls": 1,
-                    "tools": ["produce_artifact"], "reason": "Explicit controlled work registration",
+                    "expected_revision": 1, "materials_root": "test-documents", "max_calls": 1,
+                    "tools": ["read_document"], "reason": "Explicit controlled work registration",
                 }}
 
     def submit(self, request, expected="succeeded", client=None):
@@ -463,8 +465,8 @@ class PublicWorkClientTests(PublicWorkClientHost):
         self.assertEqual(work["responsible"], {"member_id": "member-one", "name": "Synthetic responsible AI",
                          "binding_id": "binding-one", "duty": "Public command work"})
         self.assertEqual(work["definition"], {"id": "definition-one", "version": 1,
-                         "connection_id": "connection-public", "model": "synthetic-model", "tools": ["produce_artifact"]})
-        self.assertEqual(work["mandate"], {"id": "mandate-one", "version": 1, "actions": ["produce_artifact"], "active": True})
+                         "connection_id": "connection-public", "model": "synthetic-model", "tools": ["read_document"]})
+        self.assertEqual(work["mandate"], {"id": "mandate-one", "version": 1, "actions": ["read_document"], "active": True})
         for key in ("attempts", "steps", "results"):
             self.assertEqual(work[key], [])
         self.assertEqual(view["cost_status"], "unknown")

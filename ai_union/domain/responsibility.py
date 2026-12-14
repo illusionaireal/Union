@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import hashlib
 
 from .creation import text, valid_principal
-from . import governance
+from . import governance, work as ai_work
 from ..errors import CoreError, Rejected, require
 
 FIELDS = {
@@ -164,9 +164,21 @@ def apply(state, charter, kind, data, principal, clock, principals):
                                   **{key: state[key] for key in VERSIONS}}
     elif kind == "revoke_mandate":
         mandate = state["mandates"].get(data["mandate_id"])
+        runtime = ai_work.records(state)
+        live = runtime['mandates'].get(data['mandate_id'])
+        require(mandate is None or live is None, '文字授权与 AI 授权标识冲突')
+        if live is not None:
+            ai_work.revoke_mandate(runtime, live, data['reason'])
+            return None
         require(mandate is not None and mandate["active"], "授权不存在或已经撤销")
         mandate.update(active=False, version=mandate["version"] + 1)
     elif kind == "handoff_responsibility":
+        runtime = ai_work.records(state)
+        if data['from_binding_id'] in runtime['bindings']:
+            require(data['from_binding_id'] not in state['bindings'] and data['to_binding_id'] not in state['bindings'],
+                    '文字与 AI 责任标识冲突；不可隐式跨类型转移授权')
+            ai_work.handoff(runtime, charter, data, principal)
+            return None
         # The old responsibility survives loss of its account. Only the new
         # recipient must be able to authenticate to take subsequent action.
         source = active_appointment(state, data["from_binding_id"])

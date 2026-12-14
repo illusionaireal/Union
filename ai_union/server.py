@@ -168,9 +168,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(404, {"error": "接口不存在"})
                 require(self.headers.get("Content-Type", "").split(";")[0] == "application/json", "命令需要 application/json")
                 length = int(self.headers.get("Content-Length", "0"))
-                require(0 < length <= 200000, "请求体大小不允许")
+                limit = 200000
+                if path.path == '/api/v1/work/commands':
+                    from .domain.materials import MAX_BYTES
+                    limit += 6 * MAX_BYTES
+                require(0 < length <= limit, "请求体大小不允许")
                 request = json.loads(self.rfile.read(length).decode("utf-8"))
                 core_request = path.path in ('/api/v1/governance/commands', '/api/v1/models/commands', '/api/v1/work/commands') or (path.path == '/api/commands' and isinstance(request, dict) and request.get('kind') == 'create_v1')
+                require(length <= 200000 or (isinstance(request, dict) and request.get('kind') == 'import_material'), "请求体大小不允许")
                 if not core_request:
                     require(app.session(token)["role"] == "board", "观察者不能提交操作")
                 receipt = app.work.command(token, request) if path.path == '/api/v1/work/commands' else app.models.command(token, request) if path.path == '/api/v1/models/commands' else app.governance.command(token, request) if path.path == '/api/v1/governance/commands' else self.server.model_accounts.command(token, request) if path.path == '/api/model-account-commands' else self.server.subscriptions.command(token, request) if path.path == "/api/subscription-commands" else app.gateways.command(token, request) if path.path == "/api/gateway-commands" else app.command(token, request)

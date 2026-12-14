@@ -116,6 +116,12 @@ export interface GovernanceAUFields {
   mandates: Record<string, ResponsibilityMandate>;
   attempts: Record<string, LocalAttempt>;
   results: Record<string, InternalResult>;
+  work_runtime?: {
+    members: Record<string, { name: string }>;
+    bindings: Record<string, ResponsibilityBinding>;
+    works: Record<string, { id: string; title: string; status: string; responsible_binding_id: string; mandate_id: string }>;
+    mandates: Record<string, { id: string; work_id: string; binding_id: string; active: boolean }>;
+  };
 }
 export interface GovernanceReadFields {
   access: {

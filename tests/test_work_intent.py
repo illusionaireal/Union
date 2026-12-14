@@ -81,11 +81,11 @@ class WorkIntentTests(ModelAccessCase):
                 'action_authorized': not self.provider.revoked,
                 'result': {'message': message, 'usage': {'input_tokens': 5, 'output_tokens': 3}}}
 
-    def wait_intent(self, status):
+    def wait_intent(self, status, work_id='work-overview'):
         until = time.monotonic() + 5
         while time.monotonic() < until:
-            card = self.works()['works'][0]
-            if card['intent']['status'] == status:
+            card = next(item for item in self.works()['works'] if item['id'] == work_id)
+            if card['intent']['status'] == status and not (status == 'blocked' and card['budget']['reserved']):
                 return card
             time.sleep(.025)
         self.fail((card['intent'], card['steps']))
@@ -207,6 +207,199 @@ class WorkIntentTests(ModelAccessCase):
         self.assertEqual([card['intent']['status'] for card in cards], ['delivered', 'delivered'], cards)
         self.assertEqual(len(self.model_posts()), 4)
 
+    def test_unrelated_material_import_and_goal_do_not_interrupt_two_source_work(self):
+        data = self.prepare_intent(max_calls=5)
+        _, imported, _ = self.material('第二份资料', 'second.csv')
+        second = imported['receipt']['material']
+        data['additional_materials'] = [{'id': second['id'], 'version': second['version']}]
+        self.channel()
+        def result(request_id, au_id):
+            reply = self.result(request_id, au_id)
+            body = self.provider.requests[request_id]
+            count = sum(message['role'] == 'tool' for message in body['messages'])
+            if count < 4:
+                name = '研究资料.md' if count == 0 else second['name']
+                reply['result']['message'] = {'content': '', 'tool_calls': [{'id': f'read-{count}', 'type': 'function',
+                    'function': {'name': 'read_document', 'arguments': json.dumps({'path': name})}}]}
+            return reply
+        self.provider.request = result
+        held, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        self.provider.before_result = lambda: (held.set(), release.wait(5))
+        _, accepted, _ = self.work_command(self.au_id, 'start_work_intent', data)
+        self.assertEqual(accepted['receipt']['status'], 'succeeded', accepted)
+        self.assertTrue(held.wait(2))
+        _, unrelated, _ = self.material('无关', 'third.json')
+        self.assertEqual(unrelated['receipt']['status'], 'succeeded', unrelated)
+        self.success('set_goal', {'goal': '独立组织目标', 'reason': '不修改原工作目标与批准'})
+        charter = self.read()['au']['charter'] | {'text': '更新组织说明，不改变原授权'}
+        self.success('amend_charter', {'charter': charter, 'reason': '只更新章程说明'})
+        self.provider.lost_save = True
+        connection, _ = self.model_success('save_connection', {'connection_id': 'unrelated-api', 'expected_revision': 0,
+            'name': '独立连接', 'profile': 'openai_compatible', 'model': 'model-a', 'max_output_tokens': 256,
+            'base_url': 'https://model.example.invalid/v1', 'api_key': 'controlled-save-only-key'})
+        operation_id = connection['operation_id']
+        self.assertEqual(self.wait_operation(operation_id)['status'], 'unknown')
+        self.provider.lost_save = False
+        self.model_success('reconcile_connection', {'operation_id': operation_id})
+        self.assertEqual(self.wait_operation(operation_id)['status'], 'succeeded')
+        release.set()
+        card = self.wait_intent('delivered')
+        self.assertEqual(len(card['steps']), 5)
+        self.assertEqual({receipt['arguments']['path'] for receipt in card['tool_calls']}, {'研究资料.md', 'second.csv'})
+        self.assertEqual(len(self.model_posts()), 5)
+        second_work = data | {'work_id': 'work-second', 'mandate_id': 'mandate-second', 'title': '同一成员的第二项工作',
+                              'goal': '按两份原资料核对另一项任务'}
+        _, accepted, _ = self.work_command(self.au_id, 'start_work_intent', second_work)
+        self.assertEqual(accepted['receipt']['status'], 'succeeded', accepted)
+        next_card = self.wait_intent('delivered', second_work['work_id'])
+        self.assertEqual(next_card['responsible'], card['responsible'])
+        self.assertEqual(next_card['definition'], card['definition'])
+        self.assertNotEqual(next_card['mandate']['id'], card['mandate']['id'])
+        self.assertEqual(self.model_posts()[5]['messages'][0]['content'], second_work['goal'])
+
+    def test_charter_tool_withdrawal_retains_call_usage_without_adopting_output(self):
+        data = self.prepare_intent()
+        self.channel()
+        held, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        self.provider.before_result = lambda: (held.set(), release.wait(5))
+        _, accepted, _ = self.work_command(self.au_id, 'start_work_intent', data)
+        self.assertEqual(accepted['receipt']['status'], 'succeeded', accepted)
+        self.assertTrue(held.wait(2))
+        charter = self.read()['au']['charter'] | {'allowed_tools': []}
+        self.success('amend_charter', {'charter': charter, 'reason': '撤回在途工作工具授权'})
+        release.set()
+        card = self.wait_intent('blocked')
+        self.assertEqual([step['model_outcome'] for step in card['steps']], ['not_adoptable'])
+        self.assertEqual(card['budget']['used'], 1)
+        self.assertEqual(card['results'], [])
+        self.assertEqual(len(self.model_posts()), 1)
+
+    def handoff_fixture(self):
+        data = self.prepare_intent(max_calls=4)
+        receiving = work_support.work_data(work_id='work-receiving', member_name='接收成员',
+            member_id='member-receiving', binding_id='binding-receiving', definition_id='definition-receiving',
+            mandate_id='mandate-receiving', materials_root=data['materials_root'],
+            material_version=data['material_version'], max_calls=1)
+        status, value, _ = self.work_command(self.au_id, 'start_work', receiving)
+        self.assertEqual((status, value['receipt']['status']), (200, 'succeeded'), value)
+        self.channel()
+        return data, receiving
+
+    def test_handoff_accounts_for_original_call_and_requires_explicit_reapproval(self):
+        data, receiving = self.handoff_fixture()
+        held, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        self.provider.before_result = lambda: (held.set(), release.wait(5))
+        self.provider.lost_submit = True
+
+        def interrupted(request_id, au_id):
+            result = self.result(request_id, au_id)
+            if request_id == next(iter(self.provider.requests)):
+                return result | {'state': 'interrupted', 'action_authorized': False}
+            return result
+
+        self.provider.request = interrupted
+        _, accepted, _ = self.work_command(self.au_id, 'start_work_intent', data)
+        self.assertEqual(accepted['receipt']['status'], 'succeeded', accepted)
+        self.assertTrue(held.wait(2))
+        self.success('handoff_responsibility', {'from_binding_id': data['binding_id'],
+            'to_binding_id': receiving['binding_id'], 'reason': '把原 AI 工作交给已登记接收者'})
+        resume = {'work_id': data['work_id'], 'intent_id': accepted['receipt']['intent_id'], 'reason': '批准接收者续作'}
+        status, value, _ = self.work_command(self.au_id, 'resume_work_intent', resume)
+        self.assertEqual((status, value['receipt']['status']), (200, 'rejected'), value)
+        release.set()
+        card = self.wait_intent('blocked')
+        original = card['steps'][0]
+        self.assertEqual((original['model_outcome'], card['budget']['used']), ('not_adoptable', 1))
+        self.assertEqual(card['results'], [])
+        self.assertEqual(len(self.model_posts()), 1)
+        self.provider.lost_submit = False
+        status, value, request = self.work_command(self.au_id, 'resume_work_intent', resume)
+        self.assertEqual((status, value['receipt']['status']), (200, 'succeeded'), value)
+        card = self.wait_intent('delivered')
+        self.assertEqual(card['steps'][0], original)
+        self.assertEqual(card['budget']['used'], 3)
+        self.assertEqual([attempt['status'] for attempt in card['attempts']], ['closed', 'closed'])
+        self.assertEqual(card['results'][-1]['attempt_id'], value['receipt']['attempt_id'])
+        self.assertEqual(card['responsible']['binding_id'], receiving['binding_id'])
+        self.assertEqual(self.request('/api/v1/work/commands', request)[1]['receipt'], value['receipt'])
+
+    def test_handoff_never_claims_old_consumed_input_covered_by_new_attempt(self):
+        data, receiving = self.handoff_fixture()
+        data['delivery_mode'] = 'governor_review'
+        with patch('ai_union.application.work_intent.wake'):
+            status, accepted, _ = self.work_command(self.au_id, 'start_work_intent', data)
+            self.assertEqual((status, accepted['receipt']['status']), (200, 'succeeded'), accepted)
+            _, appended, _ = self.work_command(self.au_id, 'append_work_input', {'work_id': data['work_id'],
+                'input_id': 'old-consumed-input', 'content': '这条要求仅在旧任职范围采用', 'reason': '原输入'})
+            self.assertEqual(appended['receipt']['status'], 'succeeded', appended)
+        from ai_union.application.work_intent import wake
+        wake(self.app.work, self.au_id, data['work_id'])
+        before = self.wait_intent('awaiting_decision')
+        self.assertEqual(before['input_cursor'], 1)
+        self.success('handoff_responsibility', {'from_binding_id': data['binding_id'],
+            'to_binding_id': receiving['binding_id'], 'reason': '不自动将旧输入披露给新任职'})
+        _, value, _ = self.work_command(self.au_id, 'resume_work_intent', {'work_id': data['work_id'],
+            'intent_id': before['intent']['id'], 'reason': '不应隐式认定新任职已知旧输入'})
+        self.assertEqual(value['receipt']['status'], 'rejected', value)
+        card = self.wait_intent('blocked')
+        self.assertEqual(card['inputs'], before['inputs'])
+        self.assertEqual(card['attempts'], before['attempts'])
+        self.assertEqual(len(self.model_posts()), 2)
+
+    def test_handoff_before_post_guard_releases_provably_unsent_call(self):
+        data, receiving = self.handoff_fixture()
+        chat = self.app.work.transport.chat_body
+
+        def handoff_then_chat(*args, **kwargs):
+            self.success('handoff_responsibility', {'from_binding_id': data['binding_id'],
+                'to_binding_id': receiving['binding_id'], 'reason': '在最后派发门禁前交接'})
+            return chat(*args, **kwargs)
+
+        with patch.object(self.app.work.transport, 'chat_body', side_effect=handoff_then_chat):
+            _, accepted, _ = self.work_command(self.au_id, 'start_work_intent', data)
+            self.assertEqual(accepted['receipt']['status'], 'succeeded', accepted)
+            card = self.wait_intent('blocked')
+        self.assertEqual(card['steps'][0]['status'], 'released')
+        self.assertEqual(card['budget']['used'], 0)
+        self.assertEqual(self.model_posts(), [])
+        self.assertTrue(card['intent']['can_resume'])
+
+    def test_handoff_rejects_reapproval_with_unresolved_old_scope_inputs(self):
+        for attached in (False, True):
+            with self.subTest(attached=attached):
+                if attached:
+                    self.au_id = self.provider.au_id = self.create(creation('handoff-input-second'))['organization_id']
+                    self.activate()
+                data, receiving = self.handoff_fixture()
+                held, release = threading.Event(), threading.Event()
+                self.addCleanup(release.set)
+                self.provider.before_result = lambda: (held.set(), release.wait(5))
+                with patch('ai_union.application.work_intent.wake'):
+                    _, accepted, _ = self.work_command(self.au_id, 'start_work_intent', data)
+                    self.assertEqual(accepted['receipt']['status'], 'succeeded', accepted)
+                    _, appended, _ = self.work_command(self.au_id, 'append_work_input', {'work_id': data['work_id'],
+                        'input_id': 'handoff-input', 'content': '旧责任待采用输入', 'reason': '记录原版本来源'})
+                    self.assertEqual(appended['receipt']['status'], 'succeeded', appended)
+                if attached:
+                    from ai_union.application.work_intent import wake
+                    wake(self.app.work, self.au_id, data['work_id'])
+                    self.assertTrue(held.wait(2))
+                self.success('handoff_responsibility', {'from_binding_id': data['binding_id'],
+                    'to_binding_id': receiving['binding_id'], 'reason': '保留原输入来源与关联'})
+                release.set()
+                card = self.wait_intent('blocked')
+                self.assertEqual(bool(card['inputs'][0]['attachments']), attached)
+                _, value, _ = self.work_command(self.au_id, 'resume_work_intent', {'work_id': data['work_id'],
+                    'intent_id': card['intent']['id'], 'reason': '尝试用旧来源输入继续'})
+                self.assertEqual(value['receipt']['status'], 'rejected', value)
+                self.assertFalse(card['intent']['can_resume'])
+                after = self.wait_intent('blocked')
+                self.assertEqual(after['attempts'], card['attempts'])
+                self.assertEqual(after['inputs'], card['inputs'])
+
 
     def test_failed_acceptance_rolls_back_work_attempt_receipt_and_schema(self):
         data = self.prepare_intent()
@@ -282,6 +475,24 @@ class WorkIntentTests(ModelAccessCase):
         self.assertEqual(card['results'], [])
         self.assertEqual(len(self.model_posts()), 1)
 
+    def test_waiting_original_is_polled_past_three_seconds_without_repost(self):
+        data = self.prepare_intent()
+        self.channel()
+        ready = time.monotonic() + 3.3
+        first = None
+        def slowly_visible(request_id, au_id):
+            nonlocal first
+            first = first or request_id
+            if request_id == first and time.monotonic() < ready:
+                raise ServiceError('not_found', 404)
+            return self.result(request_id, au_id)
+        self.provider.request = slowly_visible
+        _, accepted, _ = self.work_command(self.au_id, 'start_work_intent', data)
+        self.assertEqual(accepted['receipt']['status'], 'succeeded', accepted)
+        self.wait_intent('delivered')
+        self.assertEqual(len(self.model_posts()), 2)
+        self.assertEqual(sum(body['id'] == first for body in self.model_posts()), 1)
+
     def test_404_unknown_restarts_with_same_attempt_epoch_and_no_repost(self):
         data = self.prepare_intent()
         self.channel()
@@ -295,18 +506,24 @@ class WorkIntentTests(ModelAccessCase):
         self.assertEqual(accepted['receipt']['status'], 'succeeded')
         waiting = self.wait_intent('waiting_unknown')
         original = waiting['steps'][0]
-        self.app.join_jobs()
-        self.assertEqual(len(lookup_ids), 3, lookup_ids)
+        deadline = time.monotonic() + 5
+        while len(lookup_ids) < 3 and time.monotonic() < deadline:
+            time.sleep(.025)
+        self.assertGreaterEqual(len(lookup_ids), 3)
         self.stop()
+        before_restart = len(lookup_ids)
         with patch.object(Console, '_work_channel_factory',
                           return_value=lambda au_id, config: ModeldWorkTransport(self.provider, au_id, config)):
             self.start()
-        self.app.join_jobs()
+        deadline = time.monotonic() + 5
+        while len(lookup_ids) == before_restart and time.monotonic() < deadline:
+            time.sleep(.025)
         card = self.wait_intent('waiting_unknown')
         self.assertEqual(card['steps'][0], original)
         self.assertEqual(card['attempts'][0]['id'], accepted['receipt']['attempt_id'])
         self.assertEqual(card['attempts'][0]['execution_owner']['epoch'], 2)
-        self.assertEqual(lookup_ids, [(original['model_request_id'], self.au_id)] * 6)
+        self.assertGreater(len(lookup_ids), before_restart)
+        self.assertEqual(set(lookup_ids), {(original['model_request_id'], self.au_id)})
         self.assertEqual(len(self.model_posts()), 1)
         self.assertEqual(card['budget']['reserved'], 1)
         self.assertEqual(card['results'], [])

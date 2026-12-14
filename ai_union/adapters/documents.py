@@ -113,30 +113,38 @@ def read_text(root, value):
 
 
 class WorkDocuments:
-    """One explicit scoped source; imported material failure never falls back."""
+    """Explicit scoped sources; imported material failure never falls back."""
     def __init__(self, console_root, state, work, cx=None):
         self.cx = cx
-        self.item = None
+        self.imported = 'material_version' in work
+        self.items = {}
         if 'material_version' in work:
             from ..domain.materials import selected
-            self.item = selected(state, work['materials_root'], work['material_version'])
-            require(self.item['sha256'] == work['material_sha256'], '工作绑定的资料摘要已变化')
-            self.binding = hashlib.sha256(json.dumps([state['id'], self.item['id'], self.item['version'],
-                                                      self.item['sha256']]).encode('utf-8')).hexdigest()
+            primary = {'id': work['materials_root'], 'version': work['material_version'], 'sha256': work['material_sha256']}
+            bindings = [primary, *work.get('additional_materials', [])]
+            scope = [state['id']]
+            for binding in bindings:
+                item = selected(state, binding['id'], binding['version'])
+                require(item['sha256'] == binding['sha256'] and item['name'] not in self.items, '工作绑定的资料摘要或名称已变化')
+                self.items[item['name']] = item
+                scope.extend((item['id'], item['version'], item['sha256']))
+            self.binding = hashlib.sha256(json.dumps(scope).encode('utf-8')).hexdigest()
         else:
             self.root = root_for(console_root, work['materials_root'])
             self.binding = hashlib.sha256(str(self.root).encode('utf-8')).hexdigest()
 
     def list(self):
-        return [self.item['name']] if self.item is not None else list_documents(self.root)
+        return sorted(self.items) if self.imported else list_documents(self.root)
 
     def read(self, path):
-        if self.item is None:
+        if not self.imported:
             return read_text(self.root, path)
         _relative(path)
-        require(path == self.item['name'], '只允许读取该工作明确绑定的业务资料')
+        item = self.items.get(path)
+        require(item is not None, '只允许读取该工作明确绑定的业务资料')
         from .material_store import MaterialStore
-        return MaterialStore.read(self.cx, self.item), self.item['sha256'], self.item['bytes']
+        return MaterialStore.read(self.cx, item), item['sha256'], item['bytes']
 
-    def provenance(self):
-        return {} if self.item is None else {'material_id': self.item['id'], 'material_version': self.item['version']}
+    def provenance(self, path):
+        item = self.items.get(path) if path is not None else None
+        return {'material_id': item['id'], 'material_version': item['version']} if item else {}

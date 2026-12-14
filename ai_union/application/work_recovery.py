@@ -17,6 +17,10 @@ class WorkExecutionFenced(Rejected):
     """Local authority/fence denial is not a remote refusal or cancellation."""
 
 
+class PostAdmissionRefused(Rejected):
+    """The current owner denied admission before entering the original POST."""
+
+
 def recovery_projection(service, cx, state, projected, can_manage):
     work = rules.records(state)["works"][projected["id"]]
     host_live = not (service.stopping or service.app.stopping or service.app.closed)
@@ -108,9 +112,9 @@ def validate_recovery_inputs(service, cx, state, charter, work, attempt_id):
         snapshot = WorkExecutionStore.load_request(cx, step)
         require(snapshot["wire_body"] is not None and step.get("request_sha256"),
                 "原调用缺少精确模型输入摘要；仅可核对原请求，不能重派或采用")
-        require(plan["context_scope"] == step["context_scope"] and plan["connection"] == step["connection"]
-                and state["policy_version"] == step["policy_version"]
-                and state["charter_version"] == step["charter_version"], "原调用的有效授权或执行版本已变化")
+        require(plan["context_scope"] == step["context_scope"]
+                and dispatch.connection_scope(plan['connection']) == dispatch.connection_scope(step['connection'])
+                and dispatch.policy_compatible(cx, state, work, step, snapshot['request']), "原调用的有效授权或执行版本已变化")
         service.verify_material_binding(snapshot["plan"], state)
         if step.get("observed_sha256"):
             WorkExecutionStore.load_observed(cx, step)
@@ -146,12 +150,12 @@ def _authorize(service, cx, accounts, token, state, snapshot, step, expected_own
     plan = snapshot["plan"]
     service.verify_material_binding(plan, state)
     current = rules.step_plan(state, state["charter"], plan["work_id"], service.app.instance, step["step_ref"])
-    require(current["context_scope"] == step["context_scope"] and current["connection"] == step["connection"]
-            and current["attempt_id"] == step["attempt_id"]
-            and state["policy_version"] == step["policy_version"]
-            and state["charter_version"] == step["charter_version"], "原调用的有效授权或执行版本已变化")
-    # Verify retained assistant/tool snapshots; never reread changed document content.
     work = rules.records(state)["works"][plan["work_id"]]
+    require(current["context_scope"] == step["context_scope"]
+            and dispatch.connection_scope(current['connection']) == dispatch.connection_scope(step['connection'])
+            and current["attempt_id"] == step["attempt_id"]
+            and dispatch.policy_compatible(cx, state, work, step, snapshot['request']), "原调用的有效授权或执行版本已变化")
+    # Verify retained assistant/tool snapshots; never reread changed document content.
     WorkContextStore.load(cx, work, plan["context_scope"])
     from .work_inputs import validate_attachment
     validate_attachment(cx, state, work, step, plan)
@@ -168,8 +172,10 @@ def post_guard(service, token, directory, intent, request, principal, expected_o
             snapshot = WorkExecutionStore.load_request(cx, step)
             try:
                 _authorize(service, cx, accounts, token, state, snapshot, step, expected_owner, approval=approval)
+            except WorkExecutionFenced:
+                raise
             except Rejected as error:
-                raise WorkExecutionFenced(str(error)) from error
+                raise PostAdmissionRefused(str(error)) from error
             require(step["dispatch_phase"] == "dispatching", "原调用尚未持久提交派发边界")
     yield
 
@@ -358,6 +364,9 @@ def resume(service, token, directory, intent, work_id, attempt_id, expected_owne
                     action_authorized=False)
             return adopt_observed(service, token, directory, intent, request, principal, expected_owner, approval=approval)
         return service.record_channel_outcome(directory, intent, request, principal, str(error), completed=error,
+                                              expected_owner=expected_owner)
+    except PostAdmissionRefused as error:
+        return service.record_channel_outcome(directory, intent, request, principal, str(error), refused=True,
                                               expected_owner=expected_owner)
     except Exception:
         # Missing, tampered, denied or lost lookup is not proof of absent execution.

@@ -11,6 +11,7 @@ from ..domain import work_recovery as ownership
 from ..domain import work as rules
 from ..engine import now
 from ..errors import CoreError, Rejected, require
+from .work_events import connection_scope
 
 
 def request_digest(request):
@@ -53,14 +54,12 @@ def event(store, cx, state, charter, original, principal, phase):
     # required semantics in the same commit as the first dispatch/loop intent.
     state["schema_version"] = max(state["schema_version"], 4)
     state["version"] += 1
-    related = {"command_id": original["id"], "command_sha256": request_digest(original)}
     work_id = original['data'].get('work_id')
+    related = {"command_id": original["id"], "command_sha256": request_digest(original), "work_id": work_id}
     work = rules.records(state)['works'].get(work_id, {})
-    if work.get('intent'):
-        related['work_id'] = work_id
-        if original['kind'] == 'run_step':
-            from .work_intent import track_dispatch
-            track_dispatch(cx, state, work, before)
+    if work.get('intent') and original['kind'] == 'run_step':
+        from .work_intent import track_dispatch
+        track_dispatch(cx, state, work, before)
     request = {"id": "dispatch-" + str(uuid.uuid4()), "organization_id": state["id"],
                "base_version": before, "kind": "work_dispatch_" + phase,
                "data": related}
@@ -121,25 +120,64 @@ def next_request(service, cx, state, request, principal, loop):
         raise LoopChildConflict('原循环子命令标识已被其他请求占用')
     attempt = rules.active_attempt(work, service.app.instance)
     require(attempt['id'] == loop.get('attempt_id'), '原循环执行归属已变化')
-    require(compatible_since(cx, state, request['base_version']),
-            'AU 版本已变化；原循环仅能接续低影响输入收存，须核对其他变化')
+    require(compatible_since(cx, state, work, request['base_version']),
+            '原循环的工作授权可能变化；须核对原执行')
     result = copy.deepcopy(request)
     result['base_version'] = state['version']
     return result
 
 
 
-def compatible_since(cx, state, version, *, allow_additional=None):
+def compatible_since(cx, state, work, version, *, policy_only=False):
+    from ..domain.work_intent import KINDS
+
     if version == state['version']:
         return True
+    runtime = rules.records(state)
+    definition = runtime['definitions'][work['definition_id']]
+    tools = rules.TOOLS.intersection(definition['tools'])
+    materials = {work['materials_root'], *(item['id'] for item in work.get('additional_materials', []))}
+    binding = work['responsible_binding_id']
     for command_id, kind in cx.execute(
             'SELECT command_id,kind FROM governance_events WHERE version>? ORDER BY version', (version,)):
+        if policy_only and kind not in ('amend_charter', 'configure_governance', 'accept_governance',
+                                        'recover_governance', 'exit_governance', 'adopt_governance'):
+            continue
         command = command_in(cx, state['id'], command_id)
         if command is None or command['request']['kind'] != kind or command['value']['status'] != 'succeeded':
             return False
-        if kind != 'append_work_input' and not (allow_additional and allow_additional(command['request'])):
+        data = command['request']['data']
+        connection_id = data.get('connection_id')
+        if kind == 'reconcile_connection':
+            operation = state.get('model_access', {}).get('operations', {}).get(data.get('operation_id'), {})
+            connection_id = operation.get('config', {}).get('connection_id')
+        independent = (kind in ('append_work_input', 'import_material', 'set_goal', 'appoint',
+                                'nominate_governor', 'renew_governance', 'acknowledge_recovery',
+                                'grant_model_resources', 'start_model_check', 'reconcile_model_check', 'cancel_model_check',
+                                'model_fact:host_interrupted', 'model_fact:worker_start_failed', 'model_fact:saving',
+                                'model_fact:connection_unconfirmed', 'model_fact:attempt_reserved', 'model_fact:attempt_dispatching',
+                                'model_fact:tool_accepted', 'model_fact:check_accepted', 'model_fact:check_unconfirmed',
+                                'model_fact:attempt_observed')
+                       or (kind == 'amend_charter' and tools <= set(data['charter']['allowed_tools'])
+                           and 'create_work' in data['charter']['allowed_operations'])
+                       or (kind == 'revoke_material' and data.get('material_id') not in materials)
+                       or (kind == 'update_appointment' and data.get('binding_id') != binding)
+                       or (kind == 'handoff_responsibility' and binding != data.get('from_binding_id'))
+                       or (kind == 'revoke_mandate' and data.get('mandate_id') != work['mandate_id'])
+                       or (kind in ('save_connection', 'set_connection', 'reconcile_connection', 'model_fact:connection_saved')
+                           and connection_id not in (None, definition['connection_id'])
+                           and not data.get('make_default'))
+                       or (kind in ('create_work', 'update_work', 'grant_mandate', 'begin_local_action', *rules.FIELDS, *KINDS)
+                           and data.get('work_id') not in (None, work['id']))
+                       or (kind.startswith('work_dispatch_') and data.get('work_id') not in (None, work['id'])))
+        if not independent:
             return False
     return version <= state['version']
+
+
+def policy_compatible(cx, state, work, step, request):
+    return ((state['policy_version'], state['charter_version']) == (step['policy_version'], step['charter_version'])
+            or compatible_since(cx, state, work, request['base_version'], policy_only=True))
 
 
 class LoopChildConflict(Rejected):
@@ -205,10 +243,9 @@ def adopt_turn(service, cx, local, charter, request, principal, plan, reservatio
     current_plan = rules.step_plan(local, charter, work["id"], instance=service.app.instance,
                                    reserved_step=reservation["step_ref"])
     require(current_plan["context_scope"] == reservation["context_scope"]
-            and current_plan["connection"] == reservation["connection"]
+            and connection_scope(current_plan['connection']) == connection_scope(reservation['connection'])
             and current_plan["attempt_id"] == reservation["attempt_id"]
-            and local["policy_version"] == reservation["policy_version"]
-            and local["charter_version"] == reservation["charter_version"], "原调用的有效授权或执行版本已变化")
+            and policy_compatible(cx, local, work, reservation, request), "原调用的有效授权或执行版本已变化")
     from .work_inputs import validate_attachment, consume
     validate_attachment(cx, local, work, reservation, plan)
     assistant, parsed_calls = service.model_turn(message, current_plan)
@@ -226,13 +263,13 @@ def adopt_turn(service, cx, local, charter, request, principal, plan, reservatio
             source = documents.WorkDocuments(service.app.root, local, work, cx)
             listed = source.list()
             executed.append({"tool": name, "arguments": {},
-                             "count": len(listed)} | source.provenance())
+                             "count": len(listed)})
             outputs.append({"documents": listed, "count": len(listed)})
         elif name == "read_document":
             source = documents.WorkDocuments(service.app.root, local, work, cx)
             text, digest, size = source.read(arguments.get("path"))
             executed.append({"tool": name, "arguments": {"path": arguments.get("path")},
-                             "sha256": digest, "bytes": size} | source.provenance())
+                             "sha256": digest, "bytes": size} | source.provenance(arguments['path']))
             outputs.append({"path": arguments["path"], "content": text, "sha256": digest, "bytes": size})
         else:
             raise Rejected("模型请求了本核心不支持的只读工具")

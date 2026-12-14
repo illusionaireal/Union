@@ -30,7 +30,8 @@ function Preparation({ scope, workId }: { scope: WorkScope; workId?: string }) {
     {read.isPending ? <p role="status">正在核对原工作与资料绑定…</p> : !matches || !value ?
       <p role="alert">工作暂不可读取；{errorText(read.error)}，请刷新核对当前身份。</p> : <>
       {read.error && <p role="status">暂时无法刷新工作。{errorText(read.error)}</p>}
-      {!workId && <CoreWorkRegistration durableIntent scope={scope} canStart={value.access.can_start} onAccessLost={() => setLost(true)} />}
+      {!workId && <CoreWorkRegistration durableIntent scope={scope} canStart={value.access.can_start}
+        responsibilities={value.ai_responsibilities} onAccessLost={() => setLost(true)} />}
       {!works.length && <p>{workId ? '指定工作不存在或不属于当前组织，未读取其他工作内容。' : '尚无工作。'}</p>}
       <ul className="material-list">{works.map(work => {
         const canManage = value.access.can_manage_results === true;

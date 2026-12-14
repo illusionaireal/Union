@@ -73,8 +73,9 @@
   existing AU transaction; GovernanceStore owns its metadata/authorization,
   receipt and audit commit. Reads never create tables or grant permission.
   `documents.WorkDocuments` selects imported text only by explicit Work
-  material version and digest, with no host fallback. Imported invoke receipts
-  contain only read metadata; private model contexts revalidate current scope.
+  material versions and digests, with no host fallback. Authorized first reads
+  return text; stored imported receipts keep only metadata. Private model
+  contexts revalidate current scope and do not cross AI responsibility handoff.
   Follow `u120-business-materials-contract.md` and `test_business_materials`.
 
 - U-093 `work_input_store.py` stores immutable AU/Work/input private UTF-8 bodies

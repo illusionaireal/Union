@@ -4,17 +4,17 @@
 
 ## 用户结果与边界
 
-有权用户在同一组织的能力与资源页选择 UTF-8 .txt/.md 文件或粘贴文本，预览名称、来源、大小、摘要及只读范围，然后明确“导入并授权只读”。不会默认采用 S02 验证附件或要求编辑宿主登记文件。资料列表可刷新/重开；工作表单明确选择一份有效资料，保存绑定与版本，现有工具及模型循环实际读取该引用并保留来源。导入、授权、登记工作均零模型调用；受控自动工具往返验证另留证。
+有权用户在同一组织的能力与资源页选择 UTF-8 文本文件或粘贴文本，预览名称、来源、大小、摘要及只读范围，然后明确“导入并授权只读”。不会默认采用 S02 验证附件或要求编辑宿主登记文件。资料列表可刷新/重开；工作表单明确选择一份主资料和零至多份附加资料，固定每份版本及摘要。导入、授权、登记工作均零模型调用；受控自动工具往返验证另留证。
 
-正文单份 UTF-8 64 KiB，上限 16 份且总计 1 MiB，名称 1–120 字符、不含路径/控制字符，正文拒绝 NUL，非空，类型只支持 txt/md；来源只允许 file/paste。导入失败不留下正文、目录或权限；未提交正文只驻留组件内存，取消/切主体/AU/服务后清除。没有未采用服务器暂存对象，因此不需要清理另一份临时权威数据。上限包含已撤销记录，原历史不删除，不声称无限资料存储。
+正文单份 UTF-8 512 KiB，上限 32 份且总计 10 MiB，名称 1–120 字符、不含路径/控制字符，正文非空并拒绝 NUL，支持 `.txt/.md/.json/.csv/.yaml/.yml/.py/.ts`；来源只允许 `file/paste`。导入失败不留下正文、目录或权限；未提交正文只驻留组件内存，取消/切主体/AU/服务后清除。上限包含已撤销记录，原历史不删除。
 
 ## 公开合同
 
 - `GET /api/v1/work/materials?organization_id=...` -> `core.materials.v1`、organization_id、AU version、access.principal_id/can_manage、materials。仅投影名称、稳定 id、source、scope=au_read_only、version、sha256、bytes、read_allowed、创建/撤销依据；不含正文、宿主路径、私有配置。发现只读，不建表、不迁移、不授新权。当前有权治理者按现有 AU 读取边界访问，治理未激活可见准备缺口，写入仍拒绝。
 - 沿五字段 `POST /api/v1/work/commands`，新增 `import_material`：data={material_id,name,content,source,reason}；`revoke_material`：data={material_id,expected_version,reason}。成功回执含 metadata material；拒绝/unknown 沿原协议，原请求查询仍为 governance receipts。实际主体/当前 AU version/有效治理在接受事务内重验。导入命令落盘前以 content_sha256 替换正文，原请求比较使用同一规范化载荷；正文仅存私有表，回执和审计不回显正文。重复 ID 同载荷返回原回执，不更新版本/计量；异参 409，跨主体 403。
-- `start_work` 向后兼容既有宿主 materials_root。新资料选择额外带 `material_version`，必须与该 AU 当前 id/version/read_allowed 一致；导入资料缺少版本不能降级宿主路径。Work 记录 metadata snapshot，后续调用核对当前有效资料。没有 material_version 的历史宿主 Work 继续原有路径校验，不能读到导入资料。
-- 新资料只含一份逻辑文档；原 list_documents 返回其安全名称，read_document 的 path 必须恰等于该名称。同一 Work 的 Member/Definition/Mandate/attempt 与工具许可仍逐次检查，来源回执额外绑定 material_id/version/sha256。撤销增加资料 version 并关闭 read_allowed，保留正文/原请求/Work/已发生用量。不能恢复、修改或自动换版本；需要新版时显式导入另一个稳定 id 并登记新的授权范围。
-- 导入资料的显式 invoke_tool 实际读取并校验正文，但即时和持久回执仅返回 sha256/bytes 与工具来源，不回显正文；原 ID 查询/重复提交保持该元数据事实，撤权后不披露正文。正文只经现有受权自动工具私有上下文供下一轮使用，每次重验当前资料绑定。历史宿主工具 text 回执保留兼容，不新增正文读取端点。
+- `start_work` / `start_work_intent` 以 `materials_root` 和 `material_version` 选择主资料，可附带 `additional_materials: [{id, version}]`；每份都必须与当前同 AU 只读授权相符，文件名不得重名。历史单资料摘要兼容；没有 `material_version` 的历史宿主 Work 仍走原路径校验，不读取导入资料。
+- `list_documents` 列出明确绑定的资料名，`read_document(path)` 只能读取其中一份。每次核对任职、Mandate、attempt、资料版本和原摘要，来源回执保留对应资料身份。撤权保留原 Work、请求和用量，拒绝当前范围，不能自动更换资料；导入无关资料不改变原范围。
+- 显式 `invoke_tool(read_document)` 首次授权成功的响应含 `text`、`sha256`、`bytes` 和来源。导入资料的持久回执与原 ID 重放仅返回元数据，不经回执再次披露正文。受权自动工具继续使用原私有上下文，送出前重验范围。没有新增正文读取端点。
 
 ## 唯一事实、事务与恢复
 

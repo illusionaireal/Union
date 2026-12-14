@@ -2,6 +2,7 @@
 import logging
 import sqlite3
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -30,7 +31,7 @@ class Approval:
     owner: dict
 
 
-def approval_scope(service, cx, state, work):
+def approval_scope(service, cx, state, charter, work):
     records = rules.records(state)
     definition = records['definitions'][work['definition_id']]
     binding = records['bindings'][work['responsible_binding_id']]
@@ -44,9 +45,19 @@ def approval_scope(service, cx, state, work):
             and set(definition['tools']) <= set(mandate['actions']),
             '工作责任、成员定义或有效授权已变化')
     connection = rules.connection(state, definition['connection_id'], definition['connection_revision'])
+    require(set(definition['tools']) <= set(charter['allowed_tools'])
+            and 'create_work' in charter['allowed_operations'], '当前章程已收回原工作操作或工具')
     source = documents.WorkDocuments(service.app.root, state, work, cx)
     return {'responsibility': work_inputs.scope(state, work), 'connection': connection_scope(connection),
             'materials_binding': source.binding, 'max_calls': work['max_calls']}
+
+
+def same_approval(service, cx, state, charter, work):
+    current = approval_scope(service, cx, state, charter, work)
+    saved = work['intent']['approval']
+    for key in ('policy_version', 'charter_version'):
+        current['responsibility'][key] = saved['responsibility'][key]
+    return current == saved and compatible_since(cx, state, work)
 
 
 def accept(service, cx, state, charter, request, principal, grant):
@@ -61,7 +72,7 @@ def accept(service, cx, state, charter, request, principal, grant):
     plan = rules.step_plan(state, charter, work['id'], service.app.instance)
     require(set(tool['function']['name'] for tool in plan['tools']) == set(data['tools']),
             '该工作只能批准当前支持的只读资料工具')
-    scope = approval_scope(service, cx, state, work)
+    scope = approval_scope(service, cx, state, charter, work)
     require(grant == scope['connection'], '无法确认当前模型服务授权；工作意图未接受')
     work['intent'] = {'id': request['id'], 'status': 'accepted', 'delivery_mode': data['delivery_mode'],
                       'authorized_principal_id': principal, 'attempt_id': attempt['id'],
@@ -94,33 +105,13 @@ def authorize(service, cx, accounts, state, work_id, approval):
     attempt = rules.active_attempt(work, service.app.instance)
     require(attempt['id'] == approval.attempt_id, '原执行尝试已变化')
     ownership.assert_owner(attempt, approval.owner)
-    require(approval_scope(service, cx, state, work) == intent['approval'],
+    require(same_approval(service, cx, state, state['charter'], work),
             '原工作资料、模型、章程、责任或资源版本已变化')
-    require(compatible_since(cx, state, work),
-            'AU 有原批准范围外的变化；只允许已验证的低影响输入')
     return approval.principal
 
 
 def compatible_since(cx, state, work):
-    # Only verify ongoing changes in other approved, independently reserved work.
-    works = rules.records(state)['works']
-
-    def independent(command):
-        target = works.get(command['data'].get('work_id'))
-        if target is None or target['id'] == work['id'] or 'intent' not in target:
-            return False
-        if command['kind'] == 'start_work_intent':
-            return target['intent']['id'] == command['id']
-        if command['kind'] in ('decide_work_intent', 'stop_work_intent'):
-            return target['intent']['id'] == command['data'].get('intent_id')
-        if command['kind'].startswith('work_dispatch_intent_'):
-            return target['intent']['id'] == command['data'].get('command_id')
-        return (command['kind'].startswith('work_dispatch_')
-                and any(step.get('command_id') == command['data'].get('command_id')
-                        and step.get('command_sha256') == command['data'].get('command_sha256')
-                        for step in target.get('steps', [])))
-
-    return dispatch.compatible_since(cx, state, work['intent']['checked_version'], allow_additional=independent)
+    return dispatch.compatible_since(cx, state, work, work['intent']['checked_version'])
 
 
 def track_dispatch(cx, state, work, before):
@@ -212,6 +203,7 @@ def decision_result(work, data):
 def command_grant(service, token, request, principal):
     # Resolve remote authority outside the writer locks and bind the checked scope.
     starting = request['kind'] == 'start_work_intent'
+    resuming = request['kind'] == 'resume_work_intent'
     directory, creation = service.app.governance.locate(request['organization_id'])
     with service.app.mutex, service.app.catalog() as accounts, service.store.transaction(directory) as cx:
         require(service.app.identity.principal_in(accounts, token) == principal, '登录主体已变化')
@@ -229,11 +221,15 @@ def command_grant(service, token, request, principal):
                 connection = rules.connection(state, data['connection_id'], data['expected_revision'])
             else:
                 work = matched_work(state, request['data'])
-                step = candidate_step(work, decision_result(work, request['data']))
-                WorkExecutionStore.load_request(cx, step)
+                if resuming:
+                    definition = rules.records(state)['definitions'][work['definition_id']]
+                    connection = rules.connection(state, definition['connection_id'], definition['connection_revision'])
+                else:
+                    step = candidate_step(work, decision_result(work, request['data']))
+                    WorkExecutionStore.load_request(cx, step)
         except (Rejected, KeyError, TypeError):
             return None, None
-    if starting:
+    if starting or resuming:
         try:
             models = service.app.models
             models.check_grant(models.backend(), request['organization_id'], connection)
@@ -253,11 +249,11 @@ def command_grant(service, token, request, principal):
     return None, None
 
 
-def decide(service, cx, state, data, principal, grant):
+def decide(service, cx, state, charter, data, principal, grant):
     work = matched_work(state, data)
     intent = work['intent']
     require(principal == intent['authorized_principal_id'], '只有该原候选的有效决定主体可以采用')
-    require(approval_scope(service, cx, state, work) == intent['approval'],
+    require(same_approval(service, cx, state, charter, work),
             '原工作资料、模型、章程、责任或资源版本已变化')
     result = decision_result(work, data)
     step = candidate_step(work, result)
@@ -267,6 +263,28 @@ def decide(service, cx, state, data, principal, grant):
     deliver(state, work, result, principal, data['reason'], decision=intent['decision'])
     return {key: data[key] for key in ('work_id', 'intent_id', 'result_id', 'result_seq', 'sha256', 'input_cursor')} | {
         'message': '当前治理者已采用并交付该原候选'}
+
+
+def reapprove(service, cx, state, charter, request, principal, grant):
+    data = request['data']
+    work = matched_work(state, data)
+    mandate = rules.authority(state, work)
+    require(rules.can_resume_intent(state, work, mandate), '工作尚不可续作；请先核对原预约、原输入来源、当前责任和剩余预算')
+    require(service.transport is not None or service.transport_factory is not None, '宿主尚未配置模型执行通道')
+    scope = approval_scope(service, cx, state, charter, work)
+    require(grant == scope['connection'], '无法确认接收者的当前模型服务授权')
+    intent = work['intent']
+    if work['attempts'][-1]['status'] != 'closed':
+        rules.finish_attempt(state, {'work_id': work['id'], 'attempt_id': intent['attempt_id'],
+                                     'outcome': 'stopped', 'reason': '责任已交接；原请求已核对'})
+    attempt = rules.start_attempt(state, data, principal, instance=service.app.instance)
+    attempt['execution_owner'] = {'instance': service.app.instance, 'epoch': 1}
+    attempt['approval_command_id'] = request['id']
+    intent.update(attempt_id=attempt['id'], authorized_principal_id=principal, approval=scope,
+                  checked_version=state['version'] + 1)
+    set_status(intent, 'accepted', data['reason'])
+    return {'work_id': work['id'], 'intent_id': intent['id'], 'attempt_id': attempt['id'],
+            'message': '已批准接收者按原工作边界和剩余预算继续'}
 
 
 def finish_stopped(state, work):
@@ -322,7 +340,7 @@ def pump(service, directory, creation, work_id):
                 finish_stopped(state, work)
                 progress(service, cx, state, work, 'stopped')
             return 'idle'
-        attempt = work['attempts'][0]
+        attempt = work['attempts'][-1]
         owner = ownership.owner(attempt)
         if owner['instance'] != service.app.instance:
             owner = ownership.claim(work, attempt['id'], service.app.instance, host_live=True)
@@ -339,7 +357,7 @@ def pump(service, directory, creation, work_id):
                 authorize(service, cx, accounts, state, work_id, approval)
             except Rejected as error:
                 problem = str(error)
-            latest = next(iter(reversed(work.get('steps', []))), {})
+            latest = next((step for step in reversed(work.get('steps', [])) if step['attempt_id'] == attempt['id']), {})
             if not pending and not problem:
                 if latest.get('status') == 'released' or latest.get('model_outcome') == 'not_adoptable':
                     problem = latest['reason']
@@ -386,7 +404,8 @@ def block_failed_turn(service, directory, creation, approval, reason):
             return
         state = CoreAUStore.read_in(cx, approval.au_id, creation=creation)['au']
         work = rules.records(state)['works'][approval.work_id]
-        if work['intent']['status'] in ACTIONABLE and ownership.owner(work['attempts'][0]) == approval.owner:
+        if (work['intent']['status'] in ACTIONABLE and work['intent']['attempt_id'] == approval.attempt_id
+                and ownership.owner(work['attempts'][-1]) == approval.owner):
             set_status(work['intent'], 'blocked', reason)
             progress(service, cx, state, work, 'blocked')
 
@@ -396,21 +415,28 @@ def drive(service, au_id, work_id, wakeup):
     thread = threading.current_thread()
     try:
         directory, creation = service.app.governance.locate(au_id)
-        polls = 0
+        state = CoreAUStore().read(directory, au_id, creation=creation)['au']
+        timeout = state['resources']['timeout_seconds']
+        deadline, delay = None, 0.5
         while not service.stopping:
             wakeup.clear()
             outcome = pump(service, directory, creation, work_id)
             if outcome == 'again':
-                polls = 0
+                deadline, delay = None, 0.5
                 continue
-            if outcome == 'poll' and polls < 2:
-                polls += 1
-                if wakeup.wait(polls):
-                    polls = 0
-                continue
+            if outcome == 'poll':
+                now = time.monotonic()
+                if deadline is None:
+                    deadline = now + timeout
+                if now < deadline:
+                    if wakeup.wait(min(delay, deadline - now)):
+                        deadline, delay = None, 0.5
+                    else:
+                        delay = min(8, delay * 2)
+                    continue
             with service.app.mutex:
                 if wakeup.is_set():
-                    polls = 0
+                    deadline, delay = None, 0.5
                     continue
                 service.intent_workers.pop(key, None)
                 break

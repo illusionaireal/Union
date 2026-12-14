@@ -15,7 +15,8 @@ class WorkContextStore:
     def load(cx, work, scope, *, prefix=()):
         messages, sources, bindings = [], [], []
         has_table = cx.execute("SELECT 1 FROM sqlite_master WHERE name='work_model_turns' AND type='table'").fetchone()
-        for step in work.get("steps") or []:
+        cutoff = work['handoffs'][-1]['step_count'] if work.get('handoffs') else 0
+        for step in (work.get('steps') or [])[cutoff:]:
             digest = step.get("context_sha256")
             if digest is None:
                 require(step["status"] != "used" or step.get("model_outcome") == "not_adoptable",

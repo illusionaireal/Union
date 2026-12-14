@@ -26,13 +26,17 @@ TERMINAL = ("completed", "failed", "interrupted")
 DEFINITE = (400, 401, 403, 404, 405, 413, 422)
 
 
+def _counted_usage(usage):
+    return {key: usage[key] for key in ("input_tokens", "output_tokens")
+            if type(usage.get(key)) is int and usage[key] >= 0}
+
+
 class UnadoptableWorkResult(ServiceError):
     """A scoped, completed request whose result cannot authorize more actions."""
     def __init__(self, request_id, usage, *, observed_message=None):
         super().__init__("模型调用已完成，但当前授权已失效；仅保留执行与用量，不能采用结果")
         self.request_id = request_id
-        self.usage = {key: usage[key] for key in ("input_tokens", "output_tokens")
-                      if type(usage.get(key)) is int and usage[key] >= 0}
+        self.usage = _counted_usage(usage)
         self.observed_message = copy.deepcopy(observed_message)
         self.observed_usage = copy.deepcopy(usage)
 
@@ -106,28 +110,43 @@ class ModeldWorkTransport:
             if remote["state"] in TERMINAL and len(events) < 500:
                 break
             self.sleep(self.poll_seconds)
-        if remote["state"] != "completed":
+        observed = self.observation(remote)
+        if observed is None:
             raise ServiceError("work_step_" + str(remote["state"]))
+        if not observed['action_authorized']:
+            raise UnadoptableWorkResult(request_id, observed['usage'], observed_message=observed['message'])
+        return observed['message'], observed['usage']
+
+    @staticmethod
+    def observation(remote):
         result = remote.get("result")
+        state = remote.get('state')
+        if state != 'completed' and not (state == 'interrupted' and isinstance(result, dict)):
+            return None
         if not isinstance(result, dict) or not isinstance(result.get("message"), dict):
             raise ServiceError("模型服务缺少完整结果；原调用待核对")
         usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        if state == 'interrupted' and not _counted_usage(usage):
+            return None
         if type(remote.get("action_authorized")) is not bool:
             raise ServiceError("模型服务没有明确原请求的当前行动授权；原调用待核对")
-        if remote.get("action_authorized") is False:
-            raise UnadoptableWorkResult(request_id, usage, observed_message=result["message"])
-        return result["message"], dict(usage)
+        return {'message': copy.deepcopy(result['message']), 'usage': copy.deepcopy(usage),
+                'action_authorized': state == 'completed' and remote['action_authorized']}
 
-    def lookup(self, request_id):
-        """Only GET the original scoped request; missing is not proof of no call."""
+    def lookup(self, request_id, request_digest=None):
+        """Get usage from the original request without adopting its result."""
         remote = self.client.request(request_id, self.au_id)
         if remote.get("id") != request_id or remote.get("au_id") != self.au_id:
             raise ServiceError("模型服务回执范围不匹配；原调用待核对")
-        if remote.get("state") != "completed":
+        if request_digest is not None and remote.get("request_digest") != request_digest:
+            raise ServiceError("原模型请求输入摘要不匹配；保留预约")
+        state = remote.get("state")
+        if state != "completed" and not (state == "interrupted" and request_digest):
             return None
         result = remote.get("result")
         usage = result.get("usage") if isinstance(result, dict) else None
-        return dict(usage) if isinstance(usage, dict) else {}
+        usage = dict(usage) if isinstance(usage, dict) else {}
+        return usage if state == "completed" else _counted_usage(usage) or None
 
     def lookup_result(self, request_id, request_digest):
         """Read the original full result only after exact scope and wire digest checks."""
@@ -135,16 +154,7 @@ class ModeldWorkTransport:
         if (remote.get("id") != request_id or remote.get("au_id") != self.au_id
                 or not isinstance(request_digest, str) or remote.get("request_digest") != request_digest):
             raise ServiceError("原模型请求范围或输入摘要不匹配；保留预约")
-        if remote.get("state") != "completed":
-            return None
-        result = remote.get("result")
-        if not isinstance(result, dict) or not isinstance(result.get("message"), dict):
-            raise ServiceError("原模型请求缺少完整消息；保留预约")
-        if type(remote.get("action_authorized")) is not bool:
-            raise ServiceError("原模型请求未确认当前行动授权；保留预约")
-        return {"message": copy.deepcopy(result["message"]),
-                "usage": copy.deepcopy(result.get("usage") or {}),
-                "action_authorized": remote["action_authorized"]}
+        return self.observation(remote)
 
     def current_authorized(self, request_id, request_digest):
         """Original-request GET checks live grant/connection; discard its result body."""

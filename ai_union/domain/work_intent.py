@@ -11,7 +11,7 @@ SCHEMA = 7
 MODES = ('automatic_text', 'governor_review')
 STATUSES = ('accepted', 'running', 'waiting_unknown', 'awaiting_decision', 'blocked',
             'delivered', 'stopped')
-KINDS = ('start_work_intent', 'decide_work_intent', 'stop_work_intent')
+KINDS = ('start_work_intent', 'decide_work_intent', 'stop_work_intent', 'resume_work_intent')
 CANDIDATE_FIELDS = {'result_id', 'result_seq', 'sha256', 'input_cursor'}
 PUBLIC_FIELDS = ('id', 'status', 'delivery_mode', 'authorized_principal_id', 'attempt_id', 'reason')
 
@@ -61,7 +61,6 @@ def validate_state(item):
     identifier(intent.get('id'))
     require(intent['id'] == item['request_id'] and intent.get('status') in STATUSES
             and intent.get('delivery_mode') in MODES and valid_principal(intent.get('authorized_principal_id'))
-            and intent['authorized_principal_id'] == item['authorized_by_principal_id']
             and isinstance(intent.get('reason'), str)
             and isinstance(intent.get('constraints'), str) and len(intent['constraints']) <= 4096
             and isinstance(intent.get('approval'), dict)
@@ -74,9 +73,11 @@ def validate_state(item):
             and approval['max_calls'] == item['max_calls'], '持久工作批准的资料、模型或次数无效')
     validate_scope(approval['responsibility'])
     attempts = item.get('attempts') or []
-    require(len(attempts) == 1 and attempts[0]['id'] == intent.get('attempt_id')
-            and attempts[0]['owner_principal_id'] == intent['authorized_principal_id'],
-            '持久工作必须保留一个原执行尝试')
+    require(attempts and attempts[-1]['id'] == intent.get('attempt_id')
+            and attempts[-1]['owner_principal_id'] == intent['authorized_principal_id']
+            and attempts[0]['owner_principal_id'] == item['authorized_by_principal_id']
+            and all(attempt['status'] == 'closed' for attempt in attempts[:-1]),
+            '持久工作必须保留原执行尝试，且只有当前尝试可继续')
     require((intent['status'] == 'delivered') == (item['status'] == 'delivered'),
             '工作意图交付状态与原工作不一致')
     decision = intent.get('decision')

@@ -30,7 +30,6 @@ FIELDS = {
     "finish_attempt": {"work_id", "attempt_id", "outcome", "reason"},
     "recover_work": {"work_id", "attempt_id", "reason"},
 }
-TOOLS = {"read_document", "list_documents", "produce_artifact"}
 MAX_TOOL_CALLS = 50
 MAX_ATTEMPTS = 20
 OUTCOMES = ("delivered", "failed", "stopped", "unknown")
@@ -58,10 +57,20 @@ def records(state):
 
 def validate_input(kind, data):
     require(kind in FIELDS, "不支持的核心工作命令")
-    fields = FIELDS[kind] | ({'material_version'} if kind == 'start_work' and 'material_version' in data else set())
+    versions = {'expected_binding_version', 'expected_definition_version'} & data.keys() if kind == 'start_work' else set()
+    material_fields = {'material_version', 'additional_materials'} & data.keys() if kind == 'start_work' else set()
+    fields = FIELDS[kind] | versions | material_fields
     governance.exact(data, fields)
     if 'material_version' in data:
         require(type(data['material_version']) is int and data['material_version'] >= 1, '须提供业务资料版本')
+    if 'additional_materials' in data:
+        from .materials import ID, MAX_ITEMS
+        extra = data['additional_materials']
+        require('material_version' in data and isinstance(extra, list) and 0 < len(extra) < MAX_ITEMS
+                and all(isinstance(item, dict) and set(item) == {'id', 'version'} and isinstance(item['id'], str)
+                        and ID.fullmatch(item['id']) and type(item['version']) is int and item['version'] >= 1 for item in extra),
+                '须明确选择每份业务资料及当前版本')
+    require(all(type(data[key]) is int and data[key] >= 1 for key in versions), '须提供有效任职或定义版本')
     if kind == "submit_result":
         require(reference(data["work_id"]) and reference(data["result_id"]), "工作与成果标识必须是 bounded 引用标识")
         text(data["title"], "成果标题", 200)
@@ -182,42 +191,59 @@ def apply(state, charter, kind, data, principal, request_id, clock=None):
     model = connection(state, data["connection_id"], data["expected_revision"])
     from . import materials
     material = None
+    extra = []
     if 'material_version' in data:
         material = materials.selected(state, data['materials_root'], data['material_version'])
+        extra = [materials.selected(state, item['id'], item['version']) for item in data.get('additional_materials', [])]
+        require(len({item['name'] for item in [material, *extra]}) == 1 + len(extra), '所选资料名称必须唯一')
     else:
         require(not (isinstance(data['materials_root'], str) and materials.ID.fullmatch(data['materials_root'])),
                 '业务资料必须明确绑定当前版本，不能降级为宿主引用')
-    for table in TABLES:
-        require(data[{"members": "member_id", "definitions": "definition_id", "bindings": "binding_id",
-                      "works": "work_id", "mandates": "mandate_id"}[table]] not in records_value[table],
-                "工作、成员、责任绑定或授权标识已存在；请查询原回执")
+    require(data['work_id'] not in records_value['works'] and data['mandate_id'] not in records_value['mandates'],
+            '工作或授权标识已存在；请查询原回执')
     require(reserved(records_value) + data["max_calls"] <= state["resources"]["max_calls"],
             "工作调用上限超过此 AU 剩余可用次数；需要调整计划或先完成其他工作")
     created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if clock is None else clock))
     definitions, members, bindings = records_value["definitions"], records_value["members"], records_value["bindings"]
-    definitions[data["definition_id"]] = {
-        "id": data["definition_id"], "version": 1, "profile": model["profile"], "model": model["model"],
-        "connection_id": model["id"], "connection_revision": model["revision"], "tools": list(data["tools"]),
-        "instruction": data["goal"], "created_at": created_at}
-    members[data["member_id"]] = {
-        "id": data["member_id"], "kind": "ai", "name": data["member_name"],
-        "definition_id": data["definition_id"], "definition_version": 1}
-    bindings[data["binding_id"]] = {
-        "id": data["binding_id"], "member_id": data["member_id"], "duty": data["title"], "version": 1,
-        "active": True}
+    definition = definitions.get(data['definition_id'])
+    member = members.get(data['member_id'])
+    binding = bindings.get(data['binding_id'])
+    if any(value is not None for value in (definition, member, binding)):
+        require(definition and member and binding and binding['active'] and member.get('active', True)
+                and definition.get('active', True) and binding['member_id'] == member['id']
+                and member['definition_id'] == definition['id'] and member['name'] == data['member_name']
+                and member['definition_version'] == definition['version'], '原 AI 成员、任职与定义不匹配或已失效')
+        require(data.get('expected_binding_version', binding['version']) == binding['version']
+                and data.get('expected_definition_version', definition['version']) == definition['version'], '原任职或定义版本已变化')
+        require(definition['connection_id'] == model['id'] and definition['connection_revision'] == model['revision']
+                and definition['profile'] == model['profile'] and definition['model'] == model['model']
+                and set(data['tools']) == set(definition['tools']), '原定义的模型版本或工具范围不匹配')
+    else:
+        require('expected_binding_version' not in data and 'expected_definition_version' not in data, '原任职或定义不存在')
+        definition = definitions[data['definition_id']] = {
+            'id': data['definition_id'], 'version': 1, 'profile': model['profile'], 'model': model['model'],
+            'connection_id': model['id'], 'connection_revision': model['revision'], 'tools': list(data['tools']),
+            'instruction': data['goal'], 'created_at': created_at}
+        members[data['member_id']] = {'id': data['member_id'], 'kind': 'ai', 'name': data['member_name'],
+                                      'definition_id': definition['id'], 'definition_version': 1}
+        binding = bindings[data['binding_id']] = {'id': data['binding_id'], 'member_id': data['member_id'],
+                                                 'duty': data['title'], 'version': 1, 'active': True}
     records_value["works"][data["work_id"]] = {
         "id": data["work_id"], "title": data["title"], "goal": data["goal"],
         "materials_root": data["materials_root"], "max_calls": data["max_calls"], "status": "pending",
         "version": 1, "responsible_binding_id": data["binding_id"], "definition_id": data["definition_id"],
-        "definition_version": 1, "mandate_id": data["mandate_id"], "attempt_ids": [], "result_ids": [],
+        "definition_version": definition['version'], "mandate_id": data["mandate_id"], "attempt_ids": [], "result_ids": [],
         "created_at": created_at, "request_id": request_id, "authorized_by_principal_id": principal}
     records_value["mandates"][data["mandate_id"]] = {
         "id": data["mandate_id"], "work_id": data["work_id"], "work_version": 1,
-        "binding_id": data["binding_id"], "definition_id": data["definition_id"], "definition_version": 1,
+        "binding_id": binding['id'], "definition_id": definition['id'], "definition_version": definition['version'],
         "actions": list(data["tools"]), "version": 1, "active": True,
         "issuer_principal_id": principal, "created_at": created_at}
     if material is not None:
         records_value['works'][data['work_id']].update(material_version=material['version'], material_sha256=material['sha256'])
+    if extra:
+        records_value['works'][data['work_id']]['additional_materials'] = [
+            {key: item[key] for key in ('id', 'version', 'sha256')} for item in extra]
     return {"work_id": data["work_id"], "member_id": data["member_id"], "binding_id": data["binding_id"],
             "mandate_id": data["mandate_id"], "definition_id": data["definition_id"]}
 
@@ -294,7 +320,7 @@ def validate_state(state):
         calls = work.get("tool_calls") or []
         require(isinstance(calls, list) and len(calls) <= MAX_TOOL_CALLS, "工具调用回执超出上限")
         for call in calls:
-            require(isinstance(call, dict) and call.get("tool") in TOOLS
+            require(isinstance(call, dict) and call.get("tool") in TOOLS | {"produce_artifact"}
                     and type(call.get("seq")) is int
                     and call.get("step_ref") == work["id"] + "#" + str(call["seq"]),
                     "工具调用回执无效")
@@ -309,6 +335,70 @@ def _stamp(clock=None):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if clock is None else clock))
 
 
+def revoke_mandate(runtime, mandate, reason):
+    require(mandate['active'], '授权不存在或已经撤销')
+    mandate.update(active=False, version=mandate['version'] + 1)
+    intent = runtime['works'][mandate['work_id']].get('intent')
+    if intent and intent['status'] not in ('stopped', 'delivered'):
+        intent.update(status='blocked', reason=reason)
+        intent.pop('decision', None)
+
+
+def handoff(runtime, charter, data, principal):
+    source = runtime['bindings'].get(data['from_binding_id'])
+    target = runtime['bindings'].get(data['to_binding_id'])
+    require(source and source['active'] and target and target['active'] and source is not target,
+            '交接须使用两个本 AU 有效 AI 任职')
+    member = runtime['members'][target['member_id']]
+    definition = runtime['definitions'][member['definition_id']]
+    require(member.get('active', True) and definition.get('active', True), '接收成员或定义已失效')
+    affected = [item for item in runtime['works'].values() if item['responsible_binding_id'] == source['id'] and item['status'] in OPEN]
+    require(affected, '原任职没有未完成的 AI 工作')
+    for item in affected:
+        mandate = runtime['mandates'][item['mandate_id']]
+        require(definition['tools'] and set(definition['tools']) <= TOOLS & set(mandate['actions']) & set(charter['allowed_tools']),
+                '接收定义的工具超出原授权或当前章程')
+    source.update(active=False, version=source['version'] + 1)
+    for item in affected:
+        mandate = runtime['mandates'][item['mandate_id']]
+        item.setdefault('handoffs', []).append({**data, 'attempt_count': len(item.get('attempts', [])),
+                                                'step_count': len(item.get('steps', [])), 'actor_principal_id': principal})
+        item.update(responsible_binding_id=target['id'], definition_id=definition['id'], definition_version=definition['version'],
+                    version=item['version'] + 1)
+        mandate.update(binding_id=target['id'], definition_id=definition['id'], definition_version=definition['version'],
+                       work_version=item['version'], version=mandate['version'] + 1, issuer_principal_id=principal,
+                       actions=list(definition['tools']))
+        if item.get('intent') and item['intent']['status'] != 'stopped':
+            item['intent'].update(status='blocked', reason='责任已交接；保留原请求，旧批准不得继续行动')
+            item['intent'].pop('decision', None)
+            for step in item.get('steps', []):
+                if step['status'] == 'reserved' and step.get('dispatch_phase') == 'prepared':
+                    step.update(status='released', model_outcome='refused', settled_at=_stamp(),
+                                reason='原批准已交接，原请求未越过派发边界', cost_status='unknown')
+
+
+def can_resume_intent(state, work, mandate):
+    from .work_inputs import scope
+
+    intent = work.get('intent') or {}
+    handoffs = work.get('handoffs') or []
+    remaining = budget(work)
+    current_scope = scope(state, work) if work.get('inputs') else None
+    return (work['status'] in OPEN and intent.get('status') == 'blocked' and mandate['active']
+            and bool(handoffs) and len(work['attempts']) == handoffs[-1]['attempt_count']
+            and not remaining['reserved'] and remaining['used'] < work['max_calls']
+            and all(item['status'] != 'consumed' and item['source_scope'] == current_scope
+                    for item in work.get('inputs', [])))
+
+
+def authority(state, work):
+    runtime = records(state)
+    binding = runtime['bindings'][work['responsible_binding_id']]
+    mandate = runtime['mandates'][work['mandate_id']]
+    require(binding['active'] and mandate['active'] and mandate['binding_id'] == binding['id'], '工作责任绑定或授权已失效')
+    return mandate
+
+
 def active_attempt(work, instance=None):
     """The one execution allowed to act right now; unknown must be resolved first."""
     calls = work.get("attempts") or []
@@ -317,6 +407,8 @@ def active_attempt(work, instance=None):
     running = [item for item in calls if item["status"] == "running"]
     require(len(running) == 1, "该工作没有进行中的执行尝试；请先开始一次执行")
     attempt = running[0]
+    if work.get('handoffs'):
+        require(attempt['seq'] > work['handoffs'][-1]['attempt_count'], '旧责任范围的尝试只可核对，须结束并启动新尝试')
     from .work_recovery import owner
     held = owner(attempt)["instance"]
     if instance is not None and held not in (None, instance):
@@ -328,6 +420,9 @@ def start_attempt(state, data, principal, clock=None, instance=None):
     work = records(state)["works"].get(data["work_id"])
     require(work is not None, "工作不存在或不属于此 AU")
     require(work["status"] in OPEN, "工作已结束，不能再开始执行")
+    authority(state, work)
+    if work.get('handoffs'):
+        require(not any(step['status'] in ('reserved', 'unknown') for step in work.get('steps', [])), '交接前原预约未核对，不能开始新尝试')
     calls = work.setdefault("attempts", [])
     require(len(calls) < MAX_ATTEMPTS, "该工作的执行尝试已达上限")
     require(not [item for item in calls if item["status"] in ("running", "unknown")],
@@ -369,6 +464,7 @@ def reserve_step(state, data, clock=None, instance=None):
     work = records(state)["works"].get(data["work_id"])
     require(work is not None, "工作不存在或不属于此 AU")
     require(work["status"] in OPEN, "工作已结束，不能再预约调用")
+    authority(state, work)
     attempt = active_attempt(work, instance)
     steps = work.setdefault("steps", [])
     current = budget(work)
@@ -403,6 +499,7 @@ def submit_result(state, data, principal, clock=None):
     work = records(state)["works"].get(data["work_id"])
     require(work is not None, "工作不存在或不属于此 AU")
     require(work["status"] in OPEN, "工作已结束，不能再提交成果")
+    authority(state, work)
     attempt = active_attempt(work)
     results = work.setdefault("results", [])
     require(len(results) < 20, "该工作的成果数量已达上限")
@@ -423,6 +520,10 @@ def adopt_result(state, data, principal, clock=None):
     result = next((item for item in work.get("results") or [] if item["id"] == data["result_id"]), None)
     require(result is not None, "该工作没有此成果")
     require(result["status"] == "candidate", "该成果已经采用；原采用记录不能覆盖")
+    authority(state, work)
+    if work.get('handoffs'):
+        previous = {item['id'] for item in work.get('attempts', [])[:work['handoffs'][-1]['attempt_count']]}
+        require(result['attempt_id'] not in previous, '旧责任范围下的候选仅保留，不得由新任职采用')
     require(hashlib.sha256(result["content"].encode("utf-8")).hexdigest() == result["sha256"],
             "成果正文与登记摘要不一致；不能采用")
     result.update(status="adopted", adopted_at=_stamp(clock), adopted_by_principal_id=principal)
@@ -434,6 +535,7 @@ def deliver_work(state, data, principal, clock=None):
     work = records(state)["works"].get(data["work_id"])
     require(work is not None, "工作不存在或不属于此 AU")
     require(work["status"] in OPEN, "该工作已经完成或已结束；原完成记录不能覆盖")
+    authority(state, work)
     result = next((item for item in work.get("results") or [] if item["id"] == data["result_id"]), None)
     require(result is not None, "该工作没有此成果")
     require(result["status"] == "adopted", "须先采用该成果，才能把工作记为完成")
@@ -457,16 +559,19 @@ TOOL_SPECS = {
 }
 
 
+TOOLS = frozenset(TOOL_SPECS)
+
+
 def step_plan(state, charter, work_id, instance=None, reserved_step=None):
     """What one automatic step would send to the model; pure and revalidated."""
     work = records(state)["works"].get(work_id)
+    require('create_work' in charter['allowed_operations'], '当前有效章程未允许工作操作')
     require(work is not None, "工作不存在或不属于此 AU")
     require(work["status"] in OPEN, "工作已结束，不能继续执行")
     attempt = active_attempt(work, instance)
     definition = records(state)["definitions"][work["definition_id"]]
     binding = records(state)["bindings"][work["responsible_binding_id"]]
-    mandate = records(state)["mandates"][work["mandate_id"]]
-    require(binding["active"] and mandate["active"], "工作责任绑定或授权已失效")
+    mandate = authority(state, work)
     current = budget(work)
     pending = [s for s in work.get("steps", []) if s["status"] in ("reserved", "unknown") and s.get("command_id")]
     require(all(s["step_ref"] == reserved_step for s in pending), "该工作已有未决模型请求；请先核对原请求")
@@ -476,9 +581,9 @@ def step_plan(state, charter, work_id, instance=None, reserved_step=None):
     require(allowed, "该工作的 Agent 定义没有可用的只读工具")
     require(set(allowed) <= set(charter["allowed_tools"]), "工具不在当前有效章程允许的范围内")
     require(set(allowed) <= set(mandate["actions"]), "工具不在该工作的有效授权范围内")
-    messages = [{"role": "system", "content": definition["instruction"]},
+    messages = [{"role": "system", "content": work["goal"]},
                 {"role": "user", "content": "目标：" + work["goal"]
-                 + "\n请先用电只读工具查看授权资料，再给出可直接交付的成果正文（Markdown）。"}]
+                 + "\n请先用只读工具查看授权资料，再给出可直接交付的成果正文（Markdown）。"}]
     constraints = (work.get("intent") or {}).get("constraints")
     if constraints:
         messages[-1]["content"] += "\n工作约束：" + constraints
@@ -595,8 +700,9 @@ def tool_target(state, data, instance=None):
     work = records_value["works"].get(data["work_id"])
     require(work is not None, "工作不存在或不属于此 AU")
     require(work["status"] in OPEN, "工作已结束，不能再调用工具")
-    mandate = records_value["mandates"][work["mandate_id"]]
-    require(mandate["active"] and data["tool"] in mandate["actions"], "工具不在该工作的有效授权范围内")
+    mandate = authority(state, work)
+    definition = records_value['definitions'][work['definition_id']]
+    require(data['tool'] in mandate['actions'] and data['tool'] in definition['tools'], '工具不在该工作的有效授权范围内')
     require(work["materials_root"] is not None, "该工作尚未绑定授权资料目录")
     require(len(work.get("tool_calls") or []) < MAX_TOOL_CALLS, "该工作的工具调用回执已达上限")
     return work, mandate, active_attempt(work, instance)
@@ -625,6 +731,18 @@ def usage_total(work):
     return total
 
 
+def reusable_responsibilities(state):
+    runtime = records(state)
+    for binding in runtime['bindings'].values():
+        member = runtime['members'][binding['member_id']]
+        definition = runtime['definitions'][member['definition_id']]
+        if binding['active'] and member.get('active', True) and definition.get('active', True):
+            yield {'member_id': member['id'], 'name': member['name'], 'binding_id': binding['id'],
+                   'binding_version': binding['version'], 'definition_id': definition['id'],
+                   'definition_version': definition['version'], 'connection_id': definition['connection_id'],
+                   'connection_revision': definition['connection_revision'], 'tools': list(definition['tools'])}
+
+
 def projection(state, instance=None):
     from .work_inputs import projection as input_projection
     from .work_intent import projection as intent_projection
@@ -637,6 +755,8 @@ def projection(state, instance=None):
         definition = records_value["definitions"][work["definition_id"]]
         mandate = records_value["mandates"][work["mandate_id"]]
         intent = {"intent": intent_projection(work["intent"])} if work.get("intent") else {}
+        if intent:
+            intent['intent']['can_resume'] = can_resume_intent(state, work, mandate)
         steps = [dict(step) for step in work.get("steps") or []]
         tool_calls = [dict(call) for call in work.get("tool_calls") or []]
         step_counts = Counter(step["attempt_id"] for step in steps)
