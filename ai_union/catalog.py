@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 
-from .engine import Rejected, require
+from .legacy.engine import Rejected, require
 
 SCHEMA_VERSION = 1
 MODALITIES = {"text", "image", "audio", "video", "pdf"}

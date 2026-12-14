@@ -463,7 +463,7 @@ class PublicWorkClientTests(PublicWorkClientHost):
         work = view["works"][0]
         self.assertEqual((work["id"], work["status"], work["max_calls"]), ("work-one", "pending", 1))
         self.assertEqual(work["responsible"], {"member_id": "member-one", "name": "Synthetic responsible AI",
-                         "binding_id": "binding-one", "duty": "Public command work"})
+                         "binding_id": "binding-one", "binding_version": 1, "duty": "Public command work"})
         self.assertEqual(work["definition"], {"id": "definition-one", "version": 1,
                          "connection_id": "connection-public", "model": "synthetic-model", "tools": ["read_document"]})
         self.assertEqual(work["mandate"], {"id": "mandate-one", "version": 1, "actions": ["read_document"], "active": True})

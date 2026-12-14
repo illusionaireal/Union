@@ -11,8 +11,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from ai_union.console import Console
-from ai_union.corp import REQUEST_ID, company_engine
-from ai_union.engine import Engine, Rejected, encoded
+from ai_union.legacy.corp import REQUEST_ID, company_engine
+from ai_union.legacy.engine import Engine, Rejected, encoded
 from tests.support import CHARTER, RESOURCES
 
 

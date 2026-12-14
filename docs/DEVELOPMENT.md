@@ -8,6 +8,13 @@ U-110冻结全局旅程，U-111–115及既有反馈/持续性卡按同一结果
 
 下文日期化记录中的旧分支、下一任务、工时、检查数和状态都是当时证据，不覆盖本节及实时卡。
 
+## U-127：V1 与历史兼容验证
+
+默认 `python -m unittest discover -v` 和 `npm run check` 验证 V1 与仍需保留的兼容边界。旧运行时在 `ai_union/legacy/`，旧页面和人工微步骤在 `web/console/legacy/`，不进入 V1 前端构建。旧 AU 字节和既有 CLI/HTTP 兼容入口保留，不参与新 AU 的工作流程。
+
+- 旧 Python 套件及显式模拟 CLI：`python scripts/validate.py --legacy --output .union/legacy-validation`。
+- 旧前端套件：`npm run test:legacy --workspace @union/console`。
+
 ## 2026-11-11：先定义完整旅程，再拆实现
 
 用户已授权执行[产品审计修正](reviews/2026-11-11-kanban-charter-product-audit.md)。旧 AU 适配和旧 UX 保留退出重构目标；U-110 先冻结整套 V1 体验，后续 UI 执行卡必须注明其所属旅程、消费契约、文件责任及整体验收。2–8 小时粒度不应把用户目标拆成相互缺入口的按钮，也不能以单次任务 MVP 替代完整组织产品。
@@ -140,14 +147,14 @@ Python 测试验证组织机制、静态服务和执行器接口替身；Node �
 以下目录必须不存在；再次运行选择新的目录，不重置原组织或覆盖历史证据：
 
 ```bash
-.venv/bin/python scripts/validate.py \
+.venv/bin/python scripts/validate.py --legacy \
   --root .union/first-fixture \
   --output .union/first-fixture-evidence
 .venv/bin/python -m ai_union --root .union/first-fixture status
 .venv/bin/python -m ai_union --root .union/first-fixture context --work-id work-followup
 ```
 
-脚本预期退出 0，包含当前 55 项机制／接口／服务测试与 CLI 场景，得到 2 名成员、3 项工作、3 份模拟文本成果和 6 次 fixture 调用。内部 `evaluate` 返回 3 表示模拟结果，脚本按此预期检查；不要将其修改为真实通过。
+脚本预期退出 0，运行旧机制测试与 CLI 场景，得到 2 名成员、3 项工作、3 份模拟文本成果和 6 次 fixture 调用。内部 `evaluate` 返回 3 表示模拟结果，脚本按此预期检查；不要将其修改为真实通过。
 
 不依赖 `.union/validated-final`、`/tmp` 目录、旧登录、进程或端口。新环境自己生成 fixture；数据库、`board.key` 和私有执行记录留在被忽略的 `.union/`，只有公开证据进入 Git。
 

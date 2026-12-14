@@ -767,7 +767,7 @@ def projection(state, instance=None):
             "version": work["version"], "max_calls": work["max_calls"], "materials_root": work["materials_root"],
             "created_at": work["created_at"],
             "responsible": {"member_id": member["id"], "name": member["name"],
-                            "binding_id": appointment["id"], "duty": appointment["duty"]},
+                            "binding_id": appointment["id"], "binding_version": appointment["version"], "duty": appointment["duty"]},
             "definition": {"id": definition["id"], "version": definition["version"],
                            "connection_id": definition["connection_id"], "model": definition["model"],
                            "tools": list(definition["tools"])},

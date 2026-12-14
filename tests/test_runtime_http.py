@@ -12,10 +12,10 @@ from urllib.parse import urlencode
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from ai_union import workspace
-from ai_union.activity import activity
-from ai_union.harness import session_tables
-from ai_union.runner import exclusive
+from ai_union.legacy import workspace
+from ai_union.legacy.activity import activity
+from ai_union.legacy.harness import session_tables
+from ai_union.legacy.runner import exclusive
 from tests import test_http
 from tests.support import CHARTER, RESOURCES, decision, organization
 
@@ -59,9 +59,9 @@ class RuntimeHTTPTests(unittest.TestCase):
 
     def guards(self):
         stack = ExitStack()
-        for target in ("ai_union.engine.Engine.recover", "ai_union.runner.step", "ai_union.console.step",
-                       "ai_union.model_api.APIExecutor.chat", "ai_union.harness.HarnessExecutor.execute",
-                       "ai_union.workspace.run_container"):
+        for target in ("ai_union.legacy.engine.Engine.recover", "ai_union.legacy.runner.step",
+                       "ai_union.legacy.model_api.APIExecutor.chat", "ai_union.legacy.harness.HarnessExecutor.execute",
+                       "ai_union.legacy.workspace.run_container"):
             stack.enter_context(patch(target, side_effect=AssertionError("GET invoked execution or recovery")))
         stack.enter_context(patch.object(SqliteSaver, "setup", side_effect=AssertionError("GET initialized SDK")))
         stack.enter_context(patch.object(SqliteSaver, "get_tuple", side_effect=AssertionError("GET read checkpoint bodies")))

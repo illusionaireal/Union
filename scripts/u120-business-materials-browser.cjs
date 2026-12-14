@@ -58,7 +58,8 @@ module.exports = async function materialsJourney({ page, auId, origin, get, stat
   await confirm.click(); await dialog.getByRole('button', {name: '查询导入原请求', exact: true}).waitFor();
   await until(async () => commands.length === 1 && (await catalog()).materials.some(item => item.id === commands[0].data.material_id), 'Unknown import was not persisted');
   const imported = commands[0];
-  const cached = await page.evaluate(() => JSON.stringify(sessionStorage));
+  const cached = await page.evaluate(() => JSON.stringify(Object.entries(sessionStorage).filter(([key]) =>
+    key.startsWith('union-work-command:'))));
   check('U120 unknown import stores only identity and digest, never body or filename', cached.includes(imported.id) && !cached.includes(body) && !cached.includes(name));
   await page.reload(); await opener.waitFor();
   host.stdin.write('{"op":"restart"}\n'); assert.equal((await hostLines()).restarted, true);

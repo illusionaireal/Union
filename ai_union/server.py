@@ -12,15 +12,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .console import Console
-from .engine import ID, Rejected, encoded, require
-from .errors import CoreError
-from .observation import artifact
+from .domain.primitives import ID, encoded
+from .errors import CoreError, Rejected, require
 
 REPO = Path(__file__).resolve().parents[1]
 SPA_ROUTES = {"/", "/organizations", "/overview", "/members", "/tasks", "/artifacts",
               "/activity", "/resources", "/settings", "/models", "/gateways"}
 SPA_AU_SECTIONS = {"work", "results", "attention", "resources", "governance", "improvement", "collaboration"}
 STATIC_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+GATEWAY_ADMIN = {"/api/gateway-receipts", "/api/gateway-commands"}
+SUBSCRIPTION_ADMIN = {"/api/subscriptions", "/api/subscription-account", "/api/subscription-receipts", "/api/subscription-commands"}
 
 
 def _is_spa_route(path):
@@ -43,8 +44,9 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, app, port=0, document=None, static_dir=None):
         self.app = app
-        from .subscriptions import Subscriptions
-        self.subscriptions = Subscriptions(app)
+        self._subscriptions = None
+        if os.environ.get('UNION_SUBSCRIPTION_AUTH_FILE') or os.environ.get('UNION_SUBSCRIPTION_V2_AUTH_FILE'):
+            self.subscriptions
         from .model_accounts import ModelAccounts
         self.model_accounts = ModelAccounts(app)
         self.static_dir = Path(static_dir or REPO / "web/console/dist").resolve()
@@ -52,6 +54,14 @@ class Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.cookie_name = "union_" + hashlib.sha256(str(app.root).encode()).hexdigest()[:12]
+
+    @property
+    def subscriptions(self):
+        with self.app.mutex:
+            if self._subscriptions is None:
+                from .legacy.subscriptions import Subscriptions
+                self._subscriptions = Subscriptions(self.app)
+            return self._subscriptions
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -178,6 +188,7 @@ class Handler(BaseHTTPRequestHandler):
                 require(length <= 200000 or (isinstance(request, dict) and request.get('kind') == 'import_material'), "请求体大小不允许")
                 if not core_request:
                     require(app.session(token)["role"] == "board", "观察者不能提交操作")
+                self.authorize_legacy_options(path.path, token)
                 receipt = app.work.command(token, request) if path.path == '/api/v1/work/commands' else app.models.command(token, request) if path.path == '/api/v1/models/commands' else app.governance.command(token, request) if path.path == '/api/v1/governance/commands' else self.server.model_accounts.command(token, request) if path.path == '/api/model-account-commands' else self.server.subscriptions.command(token, request) if path.path == "/api/subscription-commands" else app.gateways.command(token, request) if path.path == "/api/gateway-commands" else app.command(token, request)
                 return self.send(202 if receipt["status"] == "accepted" else 200, {"receipt": receipt})
             if path.path == "/api/session":
@@ -212,6 +223,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.path == '/api/v1/receipts':
                 return self.send(200, {"receipt": app.core_receipt(token, query.get('id', [None])[0])})
             org_id = query.get("organization_id", [None])[0]
+            self.authorize_legacy_options(path.path, token, org_id)
             if path.path == '/api/model-service':
                 return self.send(200, self.server.model_accounts.status(token))
             if path.path == '/api/model-account-models':
@@ -228,7 +240,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, app.model_connections(token, org_id))
             if path.path == '/api/model-export':
                 require(app.session(token)['role']=='board', '观察者不能导出连接')
-                from .model_portability import export_connections
+                from .legacy.model_portability import export_connections
                 return self.send(200, export_connections(app.engine(token, org_id)), headers={'Content-Disposition':'attachment; filename="union-models.json"'})
             if path.path == '/api/model-catalog':
                 require(app.session(token)['role']=='board', '观察者不能配置模型')
@@ -250,6 +262,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.path == "/api/receipts":
                 return self.send(200, {"receipt": app.receipt(token, org_id, query.get("id", [None])[0])})
             if path.path == "/api/artifact":
+                from .legacy.observation import artifact
                 result = artifact(app.engine(token, org_id), query.get("id", [None])[0])
                 if query.get("download") == ["1"]:
                     from urllib.parse import quote
@@ -268,6 +281,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.handle_api()
+
+    def authorize_legacy_options(self, path, token, org_id=None):
+        app = self.server.app
+        if path in SUBSCRIPTION_ADMIN:
+            app.platform_session(token, '此操作需要宿主授予的平台管理员会话')
+        elif path in GATEWAY_ADMIN or (path == '/api/gateways' and org_id is None):
+            app.platform_session(token, '会话没有平台网关管理权限')
+        elif path == '/api/gateways':
+            require(app.session(token)['role'] == 'board', '观察者不能读取网关连接参数')
+            app.engine(token, org_id)
 
     def discard_body(self):
         # Windows may reset a socket closed with unread POST data before the
@@ -332,7 +355,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     app = Console(args.root, json.loads(Path(args.fixture).read_text(encoding="utf-8")), args.enable_codex, enable_api=not args.disable_api)
     if args.novel_demo:
-        from .novel_demo import seed
+        from .legacy.novel_demo import seed
         seed(app)
     server = Server(app, args.port)
     access = {role: server.origin + "/#launch=" + app.ticket(role, platform_admin=args.enable_gateway_management and role == "board") for role in ("board", "observer")}

@@ -9,17 +9,12 @@ import time
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
-from .activity import activity
 from .adapters.au_catalog import INCOMPATIBLE, resolve_directory
 from .application.creation import CreationService, RESOLUTION_INCOMPATIBLE
-from .errors import CoreError
-from .engine import Engine, Rejected, encoded, identifier, model_name, now, require, text, uid, validate_charter, validate_resources
-from .executor import CodexExecutor, FixtureExecutor
+from .domain.creation import text
+from .domain.primitives import encoded, identifier, model_name, now, uid
+from .errors import CoreError, Rejected, require
 from .locking import file_lock
-from .observation import snapshot
-from .runner import exclusive, step, test_connection, reserved_calls
-from .model_api import APIExecutor, bind_connection, configure_connection, list_connections, resolve_chain, resolve_connection, resolve_roles, stored_command, reject_saved_secrets
-from .failures import runtime_failure
 
 
 class Console:
@@ -53,11 +48,10 @@ class Console:
         self.executor_factory = self._executor
         self.closed = False
         self.stopping = False
+        self._gateways = None
         try:
             from .identity_schema import ensure_current
             ensure_current(self.db)
-            from .gateways import Gateways
-            self.gateways = Gateways(self)
             from .identity import Identity
             self.identity = Identity(self)
             self.creation = CreationService(self)
@@ -95,6 +89,14 @@ class Console:
             cx.execute("BEGIN IMMEDIATE")
             yield cx
 
+    @property
+    def gateways(self):
+        with self.mutex:
+            if self._gateways is None:
+                from .legacy.gateways import Gateways
+                self._gateways = Gateways(self)
+            return self._gateways
+
     def _catalog_entries(self):
         with self.read_catalog() as cx:
             return [dict(row) for row in cx.execute("SELECT * FROM organizations ORDER BY rowid")]
@@ -114,12 +116,17 @@ class Console:
 
     def _legacy_engines(self, *, verify=False):
         resolved = [self._resolve_entry(item, verify=verify) for item in self._catalog_entries()]
-        return [Engine(directory) for directory, profile in resolved if profile == "legacy_v0"]
+        return [self._open_legacy(directory) for directory, profile in resolved if profile == "legacy_v0"]
 
     def _catalog_engine(self, entry):
         directory, profile = self._resolve_entry(entry)
         if profile != "legacy_v0":
             raise CoreError("unsupported_capability")
+        return self._open_legacy(directory)
+
+    @staticmethod
+    def _open_legacy(directory):
+        from .legacy.engine import Engine
         return Engine(directory)
 
     @contextmanager
@@ -160,6 +167,12 @@ class Console:
                 return self.identity.session(token)
             require(session is not None and session["expires"] > time.monotonic(), "会话失效；请从宿主重新打开工作台")
             return dict(session)
+
+    def platform_session(self, token, refusal):
+        session = self.session(token)
+        require(session['role'] == 'board' and session.get('platform_admin') is True and session['organizations'] is None,
+                refusal)
+        return session
 
     def engine(self, token, organization_id):
         session = self.session(token)
@@ -230,12 +243,14 @@ class Console:
     def model_connections(self, token, org_id):
         require(self.session(token)["role"] == "board", "观察者不能读取 API 连接配置")
         e = self.engine(token, org_id)
+        from .legacy.model_api import list_connections
         return {"connections": list_connections(e), "api_enabled": self.enable_api,
                 "routing": e.state().get('execution_config', {}),
                 "api_connection_id": e.state().get("execution_config", {}).get("api_connection_id")}
 
     def observe(self, token, org_id, offset=0):
         e = self.engine(token, org_id)
+        from .legacy.observation import snapshot
         # Sequence is assigned before reading; clients also bind each request to their current epoch.
         with self.mutex:
             self.sequence += 1
@@ -285,7 +300,7 @@ class Console:
         if request['kind']=='api_connection' and isinstance(request['data'].get('config'),dict) and any(request['data']['config'].get(k) for k in ('api_key_env','api_key_file')):
             require(session.get('platform_admin') is True, '宿主凭据引用须由平台管理员明确授权给此AU')
         if request['kind']=='api_import':
-            from .model_portability import validate_bundle
+            from .legacy.model_portability import validate_bundle
             validate_bundle(request['data'].get('bundle'))
         require(isinstance(request["data"], dict), "命令数据必须为对象")
         require(len(encoded(request)) <= 200000, "命令过大")
@@ -295,6 +310,8 @@ class Console:
             require(session["organizations"] is None, "此会话没有创建组织权限")
             return self._create(request, receipt)
         e = self.engine(token, request["organization_id"])
+        from .legacy.model_api import reject_saved_secrets, stored_command
+        from .legacy.runner import exclusive
         public_input = copy.deepcopy(request)
         if request["kind"] == "api_connection":
             public_input["data"].pop("api_key", None)
@@ -303,7 +320,7 @@ class Console:
             # Reject credentials before even a rejected command can persist them.
             reject_saved_secrets(cx, public_input, extra_secret=private_key)
             if request['kind']=='event' and request['data'].get('kind')=='model_input':
-                from .model_media import payload
+                from .legacy.model_media import payload
                 _,items=payload(request['data'].get('content'))
                 for _,raw in items:reject_saved_secrets(cx,raw.decode('latin1'))
         persisted = stored_command(request)
@@ -371,6 +388,8 @@ class Console:
         return self.creation.create(request, receipt)
 
     def _execute(self, e, request):
+        from .legacy.model_api import bind_connection, configure_connection, resolve_chain, resolve_connection, resolve_roles
+        from .legacy.runner import reserved_calls
         kind, data = request["kind"], request["data"]
         fields = {"api_cost_allocate": {"voucher", "reason"}, "api_import": {"bundle", "mode", "reason"}, "event": {"event_id", "kind", "content", "source", "simulated"}, "pause": set(),
                   "resources": {"resources", "reason"}, "model": {"model", "reason"}, "amend": {"charter", "reason"},
@@ -408,10 +427,10 @@ class Console:
                 require("max_cost" not in state["resources"], "API 不支持金额硬上限")
                 require(data.get("model") in (None, ""), "API 模型由连接配置固定；请选择或更新连接")
                 connection, fallbacks = resolve_chain(e) if kind=='start' and data.get("connection_id") is None else (resolve_connection(e, data.get("connection_id") or state.get('execution_config',{}).get('api_connection_id')), [])
-                from .model_service import make_transport
+                from .legacy.model_transport import make_transport
                 executor = make_transport(e.root, connection, fallbacks=fallbacks)
                 if kind == "start":
-                    from .harness import HarnessExecutor
+                    from .legacy.harness import HarnessExecutor
                     executor = HarnessExecutor(e, connection, roles=resolve_roles(e), fallbacks=fallbacks)
                     e.set_paused(False)
                 else:
@@ -432,10 +451,10 @@ class Console:
         else:
             key = (e.root / "board.key").read_text(encoding="utf-8").strip()
             if kind == "controller_descriptor":
-                from .au_contract import configure_descriptor
+                from .legacy.au_contract import configure_descriptor
                 configure_descriptor(e, key, data["controller_ref"], data["reason"], request["base_version"])
             elif kind == "respond_request":
-                from .support_requests import respond
+                from .legacy.support_requests import respond
                 respond(e, key, data["request_id"], data["status"], data["reason"], request["base_version"])
             elif kind == "resources":
                 require(set(data["resources"]) == {"max_calls", "timeout_seconds"}, "工作台仅支持调用次数与超时；金额未知")
@@ -450,7 +469,7 @@ class Console:
                 return allocate(e,key,data['voucher'],data['reason'])
             elif kind == "api_import":
                 require(self.enable_api, '宿主未启用API')
-                from .model_portability import import_connections
+                from .legacy.model_portability import import_connections
                 return import_connections(e, key, data['bundle'], data['mode'], data['reason'])
             elif kind == "api_connection":
                 require(self.enable_api, "宿主未启用 API")
@@ -464,7 +483,7 @@ class Console:
                     bind_connection(e, key, data["connection_id"], data["reason"])
                 return result
             elif kind == "company_usage":
-                from .company import resolve_usage
+                from .legacy.company import resolve_usage
                 resolve_usage(e, key, data["run_id"], data["input_tokens"], data["output_tokens"], data["reason"])
             elif kind == "api_binding":
                 require(self.enable_api, "宿主未启用 API")
@@ -474,20 +493,23 @@ class Console:
                 e.reconcile(key, data["run_id"], data["resolution"], data["reason"])
 
     def _executor(self, e, data):
+        from .legacy.executor import CodexExecutor, FixtureExecutor
         if data["executor"] == "codex":
             return CodexExecutor(e.root, model=data.get("model"))
         if e.state().get("company"):
-            from .novel_demo import NovelDemoExecutor
+            from .legacy.novel_demo import NovelDemoExecutor
             return NovelDemoExecutor()
         used = len([r for r in e.runs() if r["executor"] == "fixture"])
         return FixtureExecutor(copy.deepcopy(self.fixture[used:]))
 
     def _probe_job(self, e, request, executor, guard):
+        from .legacy.activity import activity
+        from .legacy.runner import test_connection
         outcome = {"status": "unknown", "message": "连接测试中断；请核对原执行记录"}
         try:
             with activity(e):
                 if getattr(executor, "tool_probe", False):
-                    from .harness import test_tool_connection
+                    from .legacy.harness import test_tool_connection
                     outcome = test_tool_connection(e, executor)
                 else:
                     outcome = test_connection(e, executor)
@@ -503,6 +525,9 @@ class Console:
                 guard.__exit__(None, None, None)
 
     def _job(self, e, request, executor, guard):
+        from .legacy.activity import activity
+        from .failures import runtime_failure
+        from .legacy.runner import reserved_calls, step
         actions = []
         failure = None
         status, message = "succeeded", "有限运行已结束"

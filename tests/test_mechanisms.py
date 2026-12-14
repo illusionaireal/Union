@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ai_union.engine import Engine, Rejected
+from ai_union.legacy.engine import Engine, Rejected
 from tests.support import CHARTER, decision, init, organization
 
 

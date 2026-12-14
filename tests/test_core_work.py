@@ -98,7 +98,8 @@ class CoreWorkTests(ModelAccessCase):
         self.assertEqual((work["id"], work["status"], work["max_calls"], work["materials_root"]),
                          ("work-overview", "pending", 4, "project-docs"))
         self.assertEqual(work["responsible"], {"member_id": "member-ai-overview", "name": "资料整理 Agent",
-                                              "binding_id": "binding-ai-overview", "duty": "项目概览"})
+                                              "binding_id": "binding-ai-overview", "binding_version": 1,
+                                              "duty": "项目概览"})
         self.assertEqual(work["definition"], {"id": "definition-ai-overview", "version": 1,
                                               "connection_id": "connection-a", "model": "model-a",
                                               "tools": ["read_document"]})

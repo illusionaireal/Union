@@ -97,8 +97,12 @@ class WorkHttpChainTests(ModelAccessCase):
         self.assertEqual(status, 200, value)
         self.assertEqual(value["receipt"]["status"], "succeeded", value)
         self.assertEqual(value["receipt"]["tool_calls"], 1)
-        card = [w for w in self.request("/api/v1/work?organization_id=" + self.au_id)[1]["works"]
-                if w["id"] == "work-http"][0]
+        work_read = self.request("/api/v1/work?organization_id=" + self.au_id)[1]
+        au_read = self.request("/api/v1/aus/" + self.au_id)[1]["au"]
+        self.assertEqual({key: work_read[key] for key in ('version', 'charter_version', 'policy_version')},
+                         {key: au_read[key] for key in ('version', 'charter_version', 'policy_version')})
+        card = next(item for item in work_read["works"] if item["id"] == "work-http")
+        self.assertEqual(card['responsible']['binding_version'], 1)
         self.assertEqual([c["tool"] for c in card["tool_calls"]], ["read_document"])
         self.assertEqual(card["steps"][0]["status"], "used")
         self.assertEqual(card["steps"][0]["usage"], {"input_tokens": 5, "output_tokens": 2})

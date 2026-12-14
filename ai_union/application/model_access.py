@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from ..adapters.core_au_store import CoreAUStore, encoded
 from ..adapters.model_access_store import ModelAccessStore
 from ..domain import governance, model_access as rules, model_checks, model_profiles
-from ..engine import identifier, now
+from ..domain.primitives import identifier, now
 from ..errors import CoreError, Rejected, require
 from ..model_service import ServiceError
 from ..model_diagnostics import failure

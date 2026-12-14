@@ -14,7 +14,7 @@ import unittest
 
 from ai_union.adapters.au_catalog import INCOMPATIBLE
 from ai_union.console import Console
-from ai_union.engine import Rejected
+from ai_union.legacy.engine import Rejected
 from ai_union.errors import CoreError
 
 

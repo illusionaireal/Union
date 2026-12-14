@@ -9,7 +9,7 @@ from ..adapters.work_context_store import WorkContextStore
 from ..adapters.governance_store import command_in
 from ..domain import work_recovery as ownership
 from ..domain import work as rules
-from ..engine import now
+from ..domain.primitives import now
 from ..errors import CoreError, Rejected, require
 from .work_events import connection_scope
 

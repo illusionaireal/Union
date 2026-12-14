@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from ai_union.console import Console
-from ai_union.engine import Rejected
+from ai_union.legacy.engine import Rejected
 from ai_union.identity import fingerprint, password_hash
 from ai_union.locking import file_lock
 

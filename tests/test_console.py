@@ -10,11 +10,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from ai_union.engine import Engine, Rejected
-from ai_union.executor import FixtureExecutor, ExecutionFailure
-from ai_union.runner import run, exclusive
-from ai_union.activity import activity
-from ai_union.observation import snapshot, artifact
+from ai_union.legacy.engine import Engine, Rejected
+from ai_union.legacy.executor import FixtureExecutor, ExecutionFailure
+from ai_union.legacy.runner import run, exclusive
+from ai_union.legacy.activity import activity
+from ai_union.legacy.observation import snapshot, artifact
 from ai_union.console import Console
 from tests.support import CHARTER, RESOURCES, decision, init, organization
 
@@ -140,7 +140,7 @@ class ConsoleTests(unittest.TestCase):
             calls += 1
             executor.model = model
             return executor
-        with patch("ai_union.console.CodexExecutor", side_effect=double) as factory:
+        with patch("ai_union.legacy.executor.CodexExecutor", side_effect=double) as factory:
             first = None
             for values, model in (({}, "test-model-a"), ({"model": "test-model-b"}, "test-model-b"), ({"model": None}, None)):
                 receipt = self.command("start", data | values)
@@ -157,7 +157,7 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.command("start", {"executor": "fixture", "max_steps": 1, "model": "test-model-a"})["status"], "rejected")
 
     def test_cli_uses_organization_model_unless_explicitly_overridden(self):
-        from ai_union.cli import main
+        from ai_union.legacy.cli import main
         import io
         self.command("model", {"model": "test-model-a", "reason": "CLI defaults"})
         base = ["--root", str(self.e.root), "run", "--executor", "codex", "--max-steps", "1", "--allow-unknown-cost"]
@@ -165,7 +165,7 @@ class ConsoleTests(unittest.TestCase):
             with exclusive(engine):
                 factory()
             return [{"action": "wait"}]
-        with patch("ai_union.cli.CodexExecutor") as factory, patch("ai_union.cli.run", side_effect=no_dispatch), patch("sys.stdout", new_callable=io.StringIO):
+        with patch("ai_union.legacy.cli.CodexExecutor") as factory, patch("ai_union.legacy.cli.run", side_effect=no_dispatch), patch("sys.stdout", new_callable=io.StringIO):
             factory.return_value.name = "codex"
             for extra, expected in (([], "test-model-a"), (["--model", "test-model-b"], "test-model-b"), (["--model", ""], None)):
                 self.assertEqual(main(base + extra), 0)
@@ -173,7 +173,7 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.e.runs(), [])
 
     def test_cli_run_and_watch_resolve_model_after_acquiring_dispatch_lock(self):
-        from ai_union import cli, runner
+        from ai_union.legacy import cli, runner
         import io
         calls = []
         def double(root, model=None):
@@ -192,12 +192,12 @@ class ConsoleTests(unittest.TestCase):
             argv = ["--root", str(self.e.root), cmd, "--executor", "codex", "--max-steps", "1", "--allow-unknown-cost"]
             if cmd == "watch":
                 argv += ["--max-seconds", "1"]
-            with patch("ai_union.cli.CodexExecutor", side_effect=double), patch.object(cli, cmd, side_effect=interleaved), patch("sys.stdout", new_callable=io.StringIO):
+            with patch("ai_union.legacy.cli.CodexExecutor", side_effect=double), patch.object(cli, cmd, side_effect=interleaved), patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(cli.main(argv), 0)
         self.assertEqual(calls, ["new-model", "new-model"])
 
     def test_cli_rechecks_money_cap_after_acquiring_dispatch_lock(self):
-        from ai_union import cli, runner
+        from ai_union.legacy import cli, runner
         import io
         for cmd in ("run", "watch"):
             self.command("resources", {"resources": RESOURCES, "reason": "reset test cap"})
@@ -210,7 +210,7 @@ class ConsoleTests(unittest.TestCase):
             argv = ["--root", str(self.e.root), cmd, "--executor", "codex", "--max-steps", "1", "--allow-unknown-cost"]
             if cmd == "watch":
                 argv += ["--max-seconds", "1"]
-            with patch("ai_union.cli.CodexExecutor") as factory, patch.object(cli, cmd, side_effect=interleaved), patch("sys.stderr", new_callable=io.StringIO):
+            with patch("ai_union.legacy.cli.CodexExecutor") as factory, patch.object(cli, cmd, side_effect=interleaved), patch("sys.stderr", new_callable=io.StringIO):
                 self.assertEqual(cli.main(argv), 2)
                 factory.assert_not_called()
         self.assertEqual(self.e.runs(), [])
@@ -354,7 +354,7 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(before, (self.e.state(), self.e.events(), self.e.runs()))
 
     def test_runtime_idle_session_follows_latest_member_run_without_reading_feedback(self):
-        from ai_union.harness import session_tables
+        from ai_union.legacy.harness import session_tables
         first, latest, other = self._retried_member_runs()
         with self.e.transaction() as cx:
             session_tables(cx)
@@ -438,7 +438,7 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual((member["current_work_id"], member["work_state"]), ("ready", "ready"))
 
     def test_runtime_unknown_work_precedes_ready_and_never_replays(self):
-        from ai_union.runner import step
+        from ai_union.legacy.runner import step
         organization(self.e)
         self.e.apply_decision(decision(self.e, [self._extra_runtime_work("ready")]), "m1", "a1")
         package = self.e.begin_work("w1", "fixture")
@@ -524,7 +524,7 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(member["recent_run"]["status"], "running")
 
     def test_runtime_handoff_does_not_give_new_owner_the_old_members_session(self):
-        from ai_union.harness import session_tables
+        from ai_union.legacy.harness import session_tables
         organization(self.e)
         package = self.e.begin_work("w1", "fixture")
         with self.e.transaction() as cx:

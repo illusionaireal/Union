@@ -4,7 +4,7 @@ import re
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from ai_union.engine import Rejected
+from ai_union.legacy.engine import Rejected
 
 
 class ProtocolTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class ProtocolTests(unittest.TestCase):
             'tools':[{'type':'function','function':{'name':'lookup','description':'look up','parameters':{'type':'object','properties':{'id':{'type':'integer'}}}}}]}
 
     def test_anthropic_tool_result_roundtrip(self):
-        from ai_union.model_protocols import encode_request, decode_response
+        from ai_union.legacy.model_protocols import encode_request, decode_response
         body, suffix, headers=encode_request('anthropic_messages',self.body(),'key')
         self.assertEqual(suffix,'/messages');self.assertEqual(headers['x-api-key'],'key')
         self.assertEqual(body['system'],'Host instructions')
@@ -26,7 +26,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(result['usage']['prompt_tokens'],5)
 
     def test_responses_tool_result_roundtrip_and_refusal(self):
-        from ai_union.model_protocols import encode_request, decode_response
+        from ai_union.legacy.model_protocols import encode_request, decode_response
         body,suffix,headers=encode_request('openai_responses',self.body(),'key')
         self.assertEqual(suffix,'/responses');self.assertFalse(body['store'])
         self.assertEqual(body['input'][-1]['type'],'function_call_output')
@@ -37,7 +37,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(result['choices'][0]['message']['refusal'])
 
     def test_google_tool_result_roundtrip(self):
-        from ai_union.model_protocols import encode_request, decode_response
+        from ai_union.legacy.model_protocols import encode_request, decode_response
         body,suffix,headers=encode_request('google_generate_content',self.body(),'key')
         self.assertEqual(suffix,'/models/model-a:generateContent')
         self.assertEqual(headers['x-goog-api-key'],'key')
@@ -47,7 +47,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(result['usage']['completion_tokens'],3)
 
     def test_unknown_protocol_fails_closed(self):
-        from ai_union.model_protocols import encode_request
+        from ai_union.legacy.model_protocols import encode_request
         with self.assertRaises(Rejected): encode_request('invented',self.body(),'key')
 
 
@@ -71,8 +71,8 @@ class NativeDouble(BaseHTTPRequestHandler):
 class NativeHTTPTests(unittest.TestCase):
     def test_each_native_protocol_completes_real_http_tool_roundtrip(self):
         from ai_union.console import Console
-        from ai_union.harness import test_tool_connection
-        from ai_union.model_api import APIExecutor, configure_connection, resolve_connection
+        from ai_union.legacy.harness import test_tool_connection
+        from ai_union.legacy.model_api import APIExecutor, configure_connection, resolve_connection
         from tests.support import CHARTER, RESOURCES
         with tempfile.TemporaryDirectory() as directory:
             app=Console(directory)

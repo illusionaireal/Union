@@ -1,4 +1,4 @@
-from ai_union.engine import Engine
+from ai_union.legacy.engine import Engine
 
 CHARTER = {
     "text": "测试章程：有限的本地组织协作；无对外发布授权。",

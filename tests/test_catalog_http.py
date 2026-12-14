@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 import unittest
 
-from tests import test_catalog_integrity, test_company, test_http
+from legacy.tests import test_company
+from tests import test_catalog_integrity, test_http
 from tests.support import CHARTER, RESOURCES
 
 

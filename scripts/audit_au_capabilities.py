@@ -9,10 +9,10 @@ import json
 import tempfile
 from pathlib import Path
 
-from ai_union.agent_protocol import compile_tool, model_input, tools_for
-from ai_union.engine import Engine, Rejected
-from ai_union.runner import step
-from ai_union.workspace import available
+from ai_union.legacy.agent_protocol import compile_tool, model_input, tools_for
+from ai_union.legacy.engine import Engine, Rejected
+from ai_union.legacy.runner import step
+from ai_union.legacy.workspace import available
 from tests.support import CHARTER, RESOURCES, decision, organization
 
 

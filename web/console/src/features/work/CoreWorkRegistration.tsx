@@ -1,10 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { api } from '../../api/client';
 import { useWorkCommand, WorkScopeLost, type WorkScope } from './useWorkCommand';
+import { useWorkDraft } from './useWorkDraft';
 import { MaterialPicker } from '../materials/MaterialPicker';
 import { checkMaterials, useMaterials } from '../materials/useMaterials';
 import type { BusinessMaterial, CoreWorkResponsibility, WorkDeliveryMode } from '../../api/types';
+
+const emptyGoal = {title: '', goal: '', constraints: ''};
+type GoalDraft = typeof emptyGoal & {deliveryMode?: WorkDeliveryMode};
 
 export function CoreWorkRegistration({
   scope,
@@ -25,10 +29,12 @@ export function CoreWorkRegistration({
     queryFn: ({ signal }) => api.coreModels(scope.organizationId, signal),
     enabled: canStart,
   });
-  const [title, setTitle] = useState(''),
-    [goal, setGoal] = useState('');
-  const [constraints, setConstraints] = useState('');
-  const [deliveryMode, setDeliveryMode] = useState<WorkDeliveryMode>('automatic_text');
+  const {fields: editedGoal, update: updateGoal, clear: clearGoal, markSubmitted} = useWorkDraft<GoalDraft>(scope, ['goal'], emptyGoal, '', durableIntent);
+  const acceptedId = durableIntent && command.reference?.resolved && command.reference.outcome === 'succeeded' ? command.reference.id : undefined;
+  useEffect(() => {
+    if (acceptedId) clearGoal(acceptedId);
+  }, [acceptedId, clearGoal]);
+  const deliveryMode = editedGoal.deliveryMode === 'governor_review' ? 'governor_review' : 'automatic_text';
   const deliveryModeId = useId();
   const [member, setMember] = useState('AI 助手'),
     [materials, setMaterials] = useState<BusinessMaterial | null>(null);
@@ -57,10 +63,10 @@ export function CoreWorkRegistration({
     !models.error &&
     matches &&
     connection &&
-    (!durableIntent || (modelRead.access.can_configure && modelRead.governance_status === 'active' && constraints.length <= 4096)) &&
+    (!durableIntent || (modelRead.access.can_configure && modelRead.governance_status === 'active' && editedGoal.constraints.length <= 4096)) &&
     modelRead.document_read_allowed &&
-    title.trim() &&
-    goal.trim() &&
+    editedGoal.title.trim() &&
+    editedGoal.goal.trim() &&
     (selectedBindingId ? responsible : member.trim()) &&
     selectedMaterial &&
     extraCurrent &&
@@ -73,8 +79,8 @@ export function CoreWorkRegistration({
     const workId = 'work-' + crypto.randomUUID();
     const data = {
       work_id: workId,
-      title,
-      goal,
+      title: editedGoal.title,
+      goal: editedGoal.goal,
       member_name: responsible?.name ?? member,
       member_id: responsible?.member_id ?? 'member-' + crypto.randomUUID(),
       binding_id: responsible?.binding_id ?? 'binding-' + crypto.randomUUID(),
@@ -88,7 +94,7 @@ export function CoreWorkRegistration({
       ...(additional.length ? {additional_materials: additional.map(item => ({id: item.id, version: item.version}))} : {}),
       max_calls: calls,
       tools: [...selectedTools],
-      ...(durableIntent ? { constraints, delivery_mode: deliveryMode } : {}),
+      ...(durableIntent ? { constraints: editedGoal.constraints, delivery_mode: deliveryMode } : {}),
       reason: durableIntent ? '用户批准这项工作的目标、责任、调用预算与交付方式' : '用户在核心任务页登记目标、责任与有限预算',
     };
     await command.send(data, modelRead.version, async (read) => {
@@ -120,7 +126,7 @@ export function CoreWorkRegistration({
       ) {
         throw new Error('配置或版本已变化，请刷新核对后提交');
       }
-    });
+    }, durableIntent ? markSubmitted : undefined);
   }
   return (
     <section aria-label={durableIntent ? '开始 AI 工作' : '登记 AI 工作'}>
@@ -143,10 +149,7 @@ export function CoreWorkRegistration({
               onClick={() => {
                 command.another();
                 if (!durableIntent || command.reference?.outcome === 'succeeded') {
-                  setTitle('');
-                  setGoal('');
-                  setConstraints('');
-                  setDeliveryMode('automatic_text');
+                  if (!durableIntent) clearGoal();
                   setMaterials(null);
                   setAdditional([]);
                   setBindingId(undefined);
@@ -177,15 +180,15 @@ export function CoreWorkRegistration({
             )}
             <label>
               工作标题
-              <input maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
+              <input maxLength={200} value={editedGoal.title} onChange={(e) => updateGoal({title: e.target.value})} />
             </label>
             <label>
               目标
-              <textarea maxLength={100000} value={goal} onChange={(e) => setGoal(e.target.value)} />
+              <textarea maxLength={100000} value={editedGoal.goal} onChange={(e) => updateGoal({goal: e.target.value})} />
             </label>
             {durableIntent && <label>
               约束（选填）
-              <textarea maxLength={4096} value={constraints} onChange={(e) => setConstraints(e.target.value)} />
+              <textarea maxLength={4096} value={editedGoal.constraints} onChange={(e) => updateGoal({constraints: e.target.value})} />
             </label>}
             {!!available.length && <label>负责 AI 成员
               <select value={selectedBindingId} onChange={event => setBindingId(event.target.value)}>
@@ -241,7 +244,7 @@ export function CoreWorkRegistration({
             </fieldset>
             {durableIntent && <>
               <label htmlFor={deliveryModeId}>交付方式</label>
-              <select id={deliveryModeId} value={deliveryMode} onChange={e => setDeliveryMode(e.target.value === 'governor_review' ? 'governor_review' : 'automatic_text')}>
+              <select id={deliveryModeId} value={deliveryMode} onChange={e => updateGoal({deliveryMode: e.target.value === 'governor_review' ? 'governor_review' : 'automatic_text'})}>
                 <option value="automatic_text">自动交付文本</option>
                 <option value="governor_review">由治理者审查后交付</option>
               </select>

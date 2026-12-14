@@ -4,9 +4,11 @@ import {api, errorText} from '../../api/client';
 import type {CoreWorkInput, CoreWorkItem} from '../../api/types';
 import {checkResultSession, readResultWork} from './result-reading';
 import {accessLost, useWorkCommand, type WorkScope} from './useWorkCommand';
+import {useWorkDraft} from './useWorkDraft';
 import './work-inputs.css';
 
 const labels = {received: '已收存', attached: '已附入原请求', observed: '模型已观察', consumed: '已正式采用'};
+const emptyInput = {content: '', reason: ''};
 function validText(content: string) {
   if (!content.trim() || content.includes('\0') || new TextEncoder().encode(content).length > 65536) return false;
   for (let i = 0; i < content.length; i++) {
@@ -79,30 +81,37 @@ function InputBody({scope, workId, input, canRead, onAccessLost}: {
   </>;
 }
 
-export function WorkInputs({scope, work, version, canAppend, canRead, onAccessLost}: {
+export function WorkInputs({scope, work, version, charterVersion, policyVersion, canAppend, canRead, onAccessLost}: {
   scope: WorkScope; work: CoreWorkItem; version: number; canAppend: boolean; canRead: boolean; onAccessLost: () => void;
+  charterVersion?: number; policyVersion?: number;
 }) {
-  const [content, setContent] = useState(''), [reason, setReason] = useState(''), [note, setNote] = useState('');
+  const [note, setNote] = useState('');
   const feedbackId = useId();
   const command = useWorkCommand(scope, onAccessLost, {kind: 'append_work_input', workId: work.id});
-  const draftScope = JSON.stringify([provenance(work), canAppend, canRead]);
+  canAppend = canAppend && Number.isInteger(charterVersion) && Number.isInteger(policyVersion) && Number.isInteger(work.responsible.binding_version);
+  const draftScope = canAppend ? JSON.stringify([provenance(work), charterVersion, policyVersion, canRead]) : null;
+  const {fields: {content, reason}, update, markSubmitted, clear} = useWorkDraft(scope, ['input', work.id], emptyInput, draftScope);
   const [previousDraftScope, setPreviousDraftScope] = useState(draftScope);
   if (draftScope !== previousDraftScope) {
     setPreviousDraftScope(draftScope);
-    setContent(''); setReason(''); setNote('');
+    setNote('');
   }
+  const acceptedId = command.reference?.resolved && command.reference.outcome === 'succeeded' ? command.reference.id : undefined;
   useEffect(() => {
-    if (command.reference?.resolved && command.reference.outcome === 'succeeded') {setContent(''); setReason('');}
-  }, [command.reference]);
+    if (acceptedId) clear(acceptedId);
+  }, [acceptedId, clear]);
   async function send() {
+    if (!canAppend) return;
     setNote('');
     if (!validText(content)) {setNote('输入须为有效 UTF-8 文本，不含 NUL 或孤立代理字符，最多 65536 字节；正文未截断。'); return;}
     if (!reason.trim() || reason.length > 10000) {setNote('请填写补充依据，最多 10000 字符。'); return;}
     await command.send({work_id: work.id, input_id: 'input-' + crypto.randomUUID().replaceAll('-', ''), content, reason}, version, async read => {
       const current = read.works.find(w => w.id === work.id);
-      if (!current || provenance(current) !== provenance(work) || !['pending', 'running', 'waiting'].includes(current.status))
+      if (!current || provenance(current) !== provenance(work) || read.charter_version !== charterVersion ||
+          read.policy_version !== policyVersion || (read.access.can_read_inputs === true) !== canRead ||
+          !['pending', 'running', 'waiting'].includes(current.status))
         throw new Error('原工作状态、责任或来源已变化，请刷新核对');
-    });
+    }, markSubmitted);
   }
   const inputs = work.inputs ?? [];
   const pending = work.input_summary?.pending ?? inputs.filter(i => i.status !== 'consumed').length;
@@ -112,10 +121,10 @@ export function WorkInputs({scope, work, version, canAppend, canRead, onAccessLo
     <p>正式采用表示进入执行上下文，不表示要求已经实现。仍待采用 {pending} 项，由 {work.responsible.name} 继续承担。</p>
     {!canAppend && <p>当前不能收存补充输入；原工作和原请求仍可核对。</p>}
     <form onSubmit={e => {e.preventDefault(); void send();}}>
-      <label>补充输入正文<textarea aria-label="补充输入正文" aria-describedby={note ? feedbackId : undefined} value={content} onChange={e => setContent(e.target.value)}
+      <label>补充输入正文<textarea aria-label="补充输入正文" aria-describedby={note ? feedbackId : undefined} value={content} onChange={e => update({content: e.target.value})}
         disabled={!canAppend || command.sending || !!command.reference} required /></label>
-      <p>最多 65536 UTF-8 字节，当前 {new TextEncoder().encode(content).length} 字节；每项工作最多 100 项、累计 8 MiB。正文只保留在当前页面内存。</p>
-      <label>补充依据<textarea aria-label="补充依据" aria-describedby={note ? feedbackId : undefined} value={reason} onChange={e => setReason(e.target.value)}
+      <p>最多 65536 UTF-8 字节，当前 {new TextEncoder().encode(content).length} 字节；每项工作最多 100 项、累计 8 MiB。未确认的草稿保留在当前标签页。</p>
+      <label>补充依据<textarea aria-label="补充依据" aria-describedby={note ? feedbackId : undefined} value={reason} onChange={e => update({reason: e.target.value})}
         disabled={!canAppend || command.sending || !!command.reference} maxLength={10000} required /></label>
       <button className="button primary" type="submit" disabled={!canAppend || command.sending || !!command.reference || command.blocked || !content.trim() || !reason.trim()}>收存补充输入</button>
     </form>

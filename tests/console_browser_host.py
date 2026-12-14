@@ -7,9 +7,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ai_union.console import Console
-from ai_union.engine import encoded
-from ai_union.executor import FixtureExecutor, ExecutionFailure
-from ai_union.runner import exclusive
+from ai_union.legacy.engine import encoded
+from ai_union.legacy.executor import FixtureExecutor, ExecutionFailure
+from ai_union.legacy.runner import exclusive
 from ai_union.server import Server
 
 
