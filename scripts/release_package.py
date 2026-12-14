@@ -422,31 +422,62 @@ def check_au_schemas(database, manifest, root):
 
 def preflight(directory, config):
     manifest = verify_directory(directory)
-    check_core_schemas(manifest, config)
     env = os.environ.copy()
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     env['PYTHONPATH'] = str(directory)
+    python = [str(config['python']), '-I', '-B', '-X', 'utf8', '-c']
+    no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     probe = """import sys, pathlib, importlib.metadata as m
+sys.path.insert(0, '.')
 assert sys.version_info >= (3, 11)
 for line in pathlib.Path('requirements-harness.lock').read_text().splitlines():
     if line.strip() and not line.startswith('#'):
         package, version = line.split('=='); assert m.version(package) == version, package
 import ai_union.server, ai_union.model_service
-assert pathlib.Path(ai_union.server.__file__).resolve().is_relative_to(pathlib.Path.cwd())
+assert pathlib.Path(ai_union.server.__file__).resolve().is_relative_to(pathlib.Path.cwd().resolve())
 """
-    result = subprocess.run([str(config['python']), '-I', '-B', '-X', 'utf8', '-c', 'import sys; sys.path.insert(0, "."); ' + probe],
-                            cwd=directory, env=env, capture_output=True, timeout=60,
-                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    result = subprocess.run([*python, probe], cwd=directory, env=env,
+                            capture_output=True, timeout=60, creationflags=no_window)
     require(result.returncode == 0, 'Candidate Python imports or locked dependencies failed preflight')
     result = subprocess.run([str(config['bun']), '--version'], capture_output=True, text=True, timeout=10,
-                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                            creationflags=no_window)
     require(result.returncode == 0 and result.stdout.strip() == manifest['toolchain']['bun'], 'Bun version does not match release')
     # Existing host config validation is read-only: no credential generation, service launch or inference.
-    result = subprocess.run([str(config['python']), '-I', '-B', '-X', 'utf8', '-c',
+    result = subprocess.run([*python,
         'import sys; sys.path.insert(0, "."); from ai_union.model_service import ModelServiceClient; ModelServiceClient(sys.argv[1])',
         str(config['modeld_config'])], cwd=directory, env=env, capture_output=True, timeout=10,
-        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        creationflags=no_window)
     require(result.returncode == 0, 'Private model service configuration failed preflight')
+    return manifest
+
+
+def checked_manifest(directory, config):
+    """Use the target's reader for sealed executions, retaining legacy compatibility gates."""
+    from ai_union.adapters.work_execution_store import WORK_EXECUTION_FORMAT
+    manifest = preflight(directory, config)
+    if 'scripts/release_package.py' not in manifest['files']:
+        check_core_schemas(manifest, config)
+        return manifest
+
+    audit = """import json, pathlib, runpy, sys
+sys.path.insert(0, '.')
+check = runpy.run_path('scripts/release_package.py').get('check_core_schemas')
+if check is not None:
+    config = {'console_state': pathlib.Path(sys.argv[1]), 'modeld_config': pathlib.Path(sys.argv[2])}
+    manifest = json.load(sys.stdin)
+    check(manifest, config)
+    if manifest.get('core_work_execution'):
+        from ai_union.adapters.work_execution_store import WORK_EXECUTION_FORMAT
+        if WORK_EXECUTION_FORMAT == manifest['core_work_execution']:
+            print(WORK_EXECUTION_FORMAT)
+"""
+    result = subprocess.run([str(config['python']), '-I', '-B', '-X', 'utf8', '-c', audit,
+                             str(config['console_state']), str(config['modeld_config'])],
+                            cwd=directory, input=json.dumps(manifest), encoding='utf-8',
+                            capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    require(result.returncode == 0, 'Candidate rejected persisted AU or modeld state. Retain current code and data.')
+    if manifest.get('core_work_execution') != WORK_EXECUTION_FORMAT or result.stdout.strip() != WORK_EXECUTION_FORMAT:
+        check_core_schemas(manifest, config)
     return manifest
 
 
@@ -455,8 +486,7 @@ def activate(release_id, config, *, stopped=False):
     root = config['installation_root']
     with operation_lock(root):
         target = root / 'releases' / name(release_id)
-        manifest = preflight(target, config)
-        check_core_schemas(manifest, config)
+        manifest = checked_manifest(target, config)
         require(manifest['release_id'] == release_id, 'Installed release ID mismatch')
         current = root / 'current.json'
         previous = None
@@ -487,8 +517,7 @@ def selected(config):
 
 def run(component, config):
     directory = selected(config)
-    manifest = preflight(directory, config)
-    check_core_schemas(manifest, config)
+    checked_manifest(directory, config)
     env = os.environ.copy()
     env.update(PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(directory), UNION_MODELD_CONFIG=str(config['modeld_config']))
     if component == 'console':
@@ -501,9 +530,14 @@ def run(component, config):
     process = subprocess.Popen(args, cwd=directory, env=env, start_new_session=True,
                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     received = []
-    def stop_local(signum=None, frame=None):
-        if signum is not None:
+
+    def request_stop(signum, frame):
+        # A signal can interrupt wait() while it owns the child wait lock.
+        # Reap only from the normal control flow, never from the handler.
+        if not received:
             received.append(signum)
+
+    def stop_local():
         if process.poll() is not None:
             return
         if os.name == 'nt':
@@ -519,10 +553,16 @@ def run(component, config):
             except ProcessLookupError:
                 pass
         process.wait(timeout=10)
-    previous = {s: signal.signal(s, stop_local) for s in (signal.SIGINT, signal.SIGTERM)}
+    previous = {s: signal.signal(s, request_stop) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
-        result = process.wait()
-        return 128 + received[0] if received else result
+        while not received:
+            try:
+                result = process.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                continue
+            if not received:
+                return result
+        return 128 + received[0]
     finally:
         try:
             stop_local()

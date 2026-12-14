@@ -5,7 +5,8 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from ai_union.adapters.core_au_store import encoded
+from ai_union.adapters.core_au_store import CoreAUStore, encoded
+from ai_union.adapters.work_execution_store import WorkExecutionStore
 from ai_union.model_service import ServiceError
 from ai_union.work_transport import ModeldWorkTransport
 
@@ -84,6 +85,43 @@ class WorkRecoveryTests(WorkDispatchTests):
         self.assertEqual(len(client.posts), 1)
         self.assertEqual(client.lookups, [(step["model_request_id"], self.au_id)] * 2)
         self.assertEqual(self.card()["results"][0]["content"], "original recovered result")
+
+    def test_release_audit_preserves_modeld_usage_waiting_for_authorization_recheck(self):
+        self.arrange()
+        client = self.wire()
+        raw_usage = {
+            "input_tokens": 13, "output_tokens": 0, "cached_input_tokens": 3,
+            "cache_write_tokens": None, "reasoning_tokens": None, "actual_model": None,
+            "account_ref": "fixture-account", "resolved_model": "fixture-model",
+            "modeld_usage": {"inputTokens": 13, "outputTokens": 0},
+        }
+        read_original = client.request
+
+        def modeld_reply(request_id, au_id):
+            value = read_original(request_id, au_id)
+            if len(client.lookups) == 2:
+                raise ServiceError("authorization read temporarily unavailable", 503)
+            value["result"]["usage"] = raw_usage
+            return value
+
+        client.request = modeld_reply
+        status, value, _ = self.work_command(self.au_id, "run_step", {"work_id": "work-overview"})
+        self.assertEqual(status, 200, value)
+        original = self.card()
+        step = original["steps"][0]
+        self.assertEqual((step["status"], step["dispatch_phase"], step["adoption_pending"]),
+                         ("reserved", "observed", True))
+        self.assertEqual(step["usage"], {"input_tokens": 13, "output_tokens": 0})
+        self.assertEqual(original.get("results", []), [])
+        self.assertEqual(original.get("tool_calls", []), [])
+        with self.app.work.store.transaction(self.directory) as cx:
+            self.assertEqual(WorkExecutionStore.load_observed(cx, step)["usage"], raw_usage)
+
+        audited = CoreAUStore().read(self.directory, self.au_id, creation=self.intent, verify=True)
+        self.assertEqual(audited["au"]["work_runtime"]["works"]["work-overview"], original)
+        self.assertEqual(self.card(), original)
+        self.assertEqual(client.lookups, [(step["model_request_id"], self.au_id)] * 2)
+        self.assertEqual(len(client.posts), 1)
 
     def test_late_observation_after_usage_reconciliation_keeps_settlement_on_restart(self):
         from ai_union.application.work_recovery import observe
