@@ -40,7 +40,7 @@ function BoundResponsibilityFields({ draft }: { draft: GovernanceDraft }) {
   const aiRevocation = draft.kind === 'revoke_mandate' && !!runtime?.mandates[draft.defaults.mandate_id];
   const handoffBindings = aiHandoff
     ? Object.values(runtime?.bindings ?? {}).filter(item => item.active && !au.bindings[item.id])
-    : activeBindings;
+    : activeBindings.filter(item => !runtime?.bindings[item.id]);
   const handoffWorks = aiHandoff
     ? Object.values(runtime?.works ?? {}).filter(item => ['pending', 'running', 'waiting'].includes(item.status))
     : works.filter(item => item.status !== 'delivered');
@@ -57,10 +57,11 @@ function BoundResponsibilityFields({ draft }: { draft: GovernanceDraft }) {
   const [fromBinding, setFromBinding] = useState(
     draft.defaults.from_binding_id ?? activeBindings[0]?.id ?? '',
   );
+  const recipientsFor = (source: string) => handoffBindings.filter(item => aiHandoff
+    ? item.id !== source
+    : au.members[item.member_id].principal_id !== au.members[au.bindings[source]?.member_id]?.principal_id);
   const [toBinding, setToBinding] = useState(
-    draft.defaults.to_binding_id ??
-      handoffBindings.find((item) => item.id !== fromBinding)?.id ??
-      '',
+    draft.defaults.to_binding_id ?? recipientsFor(fromBinding)[0]?.id ?? '',
   );
   const [selectedMandate, setSelectedMandate] = useState(
     draft.defaults.mandate_id ?? Object.values(au.mandates).find((item) => item.active)?.id ?? '',
@@ -106,7 +107,7 @@ function BoundResponsibilityFields({ draft }: { draft: GovernanceDraft }) {
   const mandateOptions = Object.values(au.mandates).filter((item) => item.active);
   const revocable = aiRevocation
     ? Object.values(runtime?.mandates ?? {}).filter(item => item.active && !au.mandates[item.id])
-    : mandateOptions;
+    : mandateOptions.filter(item => !runtime?.mandates[item.id]);
   const handoffOptions = (bindings: typeof activeBindings) => bindings.length ? bindings.map(item =>
     <option key={item.id} value={item.id}>{bindingLabel(item.id)}</option>) : <option value="">暂无有效任职</option>;
   const ownMandates = mandateOptions.filter(
@@ -234,7 +235,8 @@ function BoundResponsibilityFields({ draft }: { draft: GovernanceDraft }) {
             value={fromBinding}
             onChange={value => {
               setFromBinding(value);
-              if (!aiHandoff || value === toBinding) setToBinding(handoffBindings.find(item => item.id !== value)?.id ?? '');
+              const choices = recipientsFor(value);
+              if (!choices.some(item => item.id === toBinding)) setToBinding(choices[0]?.id ?? '');
             }}
           >
             {handoffOptions(aiHandoff ? handoffBindings.filter(item => handoffWorks.some(work => work.responsible_binding_id === item.id)) : handoffBindings)}
@@ -245,7 +247,7 @@ function BoundResponsibilityFields({ draft }: { draft: GovernanceDraft }) {
             value={toBinding}
             onChange={setToBinding}
           >
-            {handoffOptions(aiHandoff ? handoffBindings.filter(item => item.id !== fromBinding) : handoffBindings)}
+            {handoffOptions(recipientsFor(fromBinding))}
           </Choices>
           <p>
             将沿原标识交接：

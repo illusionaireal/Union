@@ -182,8 +182,9 @@ def apply(state, charter, kind, data, principal, clock, principals):
         # The old responsibility survives loss of its account. Only the new
         # recipient must be able to authenticate to take subsequent action.
         source = active_appointment(state, data["from_binding_id"])
-        target, _ = binding(state, data["to_binding_id"], principals)
-        require(source["id"] != target["id"], "必须交给另一个有效责任绑定")
+        target, recipient = binding(state, data["to_binding_id"], principals)
+        require(state["members"][source["member_id"]]["principal_id"] != recipient["principal_id"],
+                "接收任职须属于另一有效核心主体")
         source.update(active=False, version=source["version"] + 1)
         for work in state["work"].values():
             if work["responsible_binding_id"] == source["id"] and work["status"] != "delivered":

@@ -134,6 +134,13 @@ class ResponsibilityTests(GovernanceCase):
         data.update(actions=["record_memory"], parent_id="mandate-a", work_id="other-work")
         self.reject("grant_mandate", data)
 
+    def test_handoff_requires_a_different_human_principal_not_just_a_new_binding(self):
+        self.appoint('member-b', 'binding-b', self.principal)
+        before = self.read()['au']
+        self.reject('handoff_responsibility', {'from_binding_id': 'binding-a', 'to_binding_id': 'binding-b',
+                                               'reason': 'A second appointment of the same principal'})
+        self.assertEqual(self.read()['au'], before)
+
     def test_handoff_preserves_original_work_history_and_delivered_ownership(self):
         self.begin(); self.submit()
         self.success("accept_local_result", {"attempt_id": "attempt-a", "reason": "Complete original record"})

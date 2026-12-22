@@ -482,6 +482,152 @@ async function delayRead(page, auId) {
   check('E01/E08: normal password sign-in reopens the scoped original AU without another ticket or creation',
     (await readSession(page)).principal_id === sessionA.principal_id && commands().length === beforeRestartCommands);
 
+  stage = 'organization-governance-decision';
+  await gotoAU(page, a, 'governance', '治理与成员');
+  const governancePath = '/api/v1/governance/commands';
+  const governancePosts = () => requests.filter(item => item.method === 'POST' && item.path === governancePath);
+  const governanceBefore = await requestJSON(page, '/api/v1/aus/' + a.id);
+  await adopt.click();
+  const governanceDialog = page.getByRole('dialog');
+  await governanceDialog.getByLabel('有效期（秒）').fill('3600');
+  await governanceDialog.getByLabel('决定依据').fill('按原章程采用单主体退出程序');
+  await governanceDialog.getByRole('button', { name: '预览影响' }).click();
+  const confirmGovernance = governanceDialog.getByRole('button', { name: '确认提交' });
+  await confirmGovernance.waitFor();
+  const previewed = await requestJSON(page, '/api/v1/aus/' + a.id);
+  check('U-123: preview keeps the original AU version and performs zero governance writes',
+    governancePosts().length === 0 && previewed.value.au.version === governanceBefore.value.au.version);
+  let originalDecision;
+  let acceptedDecision;
+  await page.route('**' + governancePath, async route => {
+    originalDecision = route.request().postDataJSON();
+    const response = await route.fetch(); // Core adopts the command; only the browser loses the response.
+    acceptedDecision = await response.json();
+    await route.abort();
+  }, { times: 1 });
+  await confirmGovernance.click();
+  await governanceDialog.getByText('结果尚未确认', { exact: true }).waitFor();
+  check('U-123: a lost response follows one legal POST under the current governance version',
+    acceptedDecision.receipt.status === 'succeeded' && originalDecision.base_version === governanceBefore.value.au.version &&
+    originalDecision.organization_id === a.id && governancePosts().length === 1);
+  await page.reload();
+  await opened(page, a.id, a.name, 'governance', '治理与成员');
+  await page.getByRole('button', { name: '查询原请求 ' + originalDecision.id, exact: true }).click();
+  const inspection = page.getByRole('dialog', { name: '查询原治理请求' });
+  await inspection.getByRole('region', { name: '原治理请求回执' }).waitFor();
+  check('U-123: reload recovers the same accepted decision by GET without a second POST',
+    await inspection.getByText(originalDecision.id, { exact: true }).isVisible() && governancePosts().length === 1);
+  await page.keyboard.press('Escape');
+  await page.getByText('治理主体与程序', { exact: true }).click();
+  const governanceProgram = page.locator('details').filter({ has: page.getByText('治理主体与程序', { exact: true }) });
+  check('U-123: the same organization route shows its effective reserved matters and exit terms',
+    await governanceProgram.getByText('章程、目标、资源、任职、授权、解散', { exact: true }).isVisible() &&
+    await governanceProgram.getByText('到期后退出 · 3600 秒', { exact: true }).isVisible() &&
+    await governanceProgram.getByText(sessionA.principal_id, { exact: true }).count() === 3);
+  const deniedDecision = await requestJSON(pageB, governancePath, originalDecision);
+  const afterDenied = await requestJSON(page, '/api/v1/aus/' + a.id);
+  check('U-123: a different Core principal receives 403 for the same decision and the accepted version stays unchanged',
+    deniedDecision.status === 403 && deniedDecision.value.code === 'not_authorized' &&
+    afterDenied.value.au.version === acceptedDecision.receipt.version && governancePosts().length === 2);
+  await gotoAU(page, a, 'governance', '治理与成员');
+  const activate = page.getByRole('button', { name: '启用本地治理', exact: true });
+  await activate.click();
+  await governanceDialog.getByLabel('决定依据').fill('启用已采用的本地治理程序');
+  await governanceDialog.getByRole('button', { name: '预览影响' }).click();
+  await confirmGovernance.click();
+  await governanceDialog.getByRole('button', { name: '完成，返回工作台' }).click();
+  const amend = page.getByRole('button', { name: '修订章程', exact: true });
+  await amend.click();
+  const amendedText = '此章程由旧有效程序采用。后续修订入口关闭。';
+  await governanceDialog.getByLabel('章程正文').fill(amendedText);
+  await governanceDialog.getByLabel('允许修订章程').uncheck();
+  await governanceDialog.getByLabel('决定依据').fill('经当前有效章程关闭后续修订');
+  await governanceDialog.getByRole('button', { name: '预览影响' }).click();
+  await confirmGovernance.waitFor();
+  const beforeAmend = await requestJSON(page, '/api/v1/aus/' + a.id);
+  check('U-123: an amendment preview leaves the original charter and authority in effect',
+    beforeAmend.value.au.charter.text === fixtureCharter.text && beforeAmend.value.au.charter.board_can_amend &&
+    governancePosts().length === 3);
+  await confirmGovernance.click();
+  await governanceDialog.getByRole('button', { name: '完成，返回工作台' }).click();
+  await page.getByText(amendedText, { exact: true }).waitFor();
+  const amended = await requestJSON(page, '/api/v1/aus/' + a.id);
+  const selfAuthorization = await requestJSON(page, governancePath, {
+    id: 'u123-try-to-reauthorize', organization_id: a.id, base_version: amended.value.au.version, kind: 'amend_charter',
+    data: { charter: { ...amended.value.au.charter, board_can_amend: true }, reason: '测试新草案无法恢复自身修订权' },
+  });
+  const afterAmend = await requestJSON(page, '/api/v1/aus/' + a.id);
+  check('U-123: the prior rule adopts one amendment, and its replacement cannot authorize its own revision',
+    selfAuthorization.value.receipt?.status === 'rejected' && await amend.count() === 0 &&
+    afterAmend.value.au.charter_version === beforeAmend.value.au.charter_version + 1 &&
+    afterAmend.value.au.version === amended.value.au.version && governancePosts().length === 5);
+  await page.getByRole('button', { name: '登记责任成员', exact: true }).click();
+  await governanceDialog.getByLabel('成员姓名').fill('治理记录员');
+  await governanceDialog.getByLabel('职责说明').fill('保留治理决定与原始依据');
+  const appointedResponse = page.waitForResponse(response =>
+    response.url().endsWith(governancePath) && response.request().method() === 'POST');
+  await governanceDialog.getByRole('button', { name: '预览影响' }).click();
+  await confirmGovernance.click();
+  const appointed = (await (await appointedResponse).json()).receipt;
+  await governanceDialog.getByRole('button', { name: '完成，返回工作台' }).click();
+  await page.getByRole('heading', { name: '治理记录员', exact: true }).waitFor();
+  let currentGovernance = (await requestJSON(page, '/api/v1/aus/' + a.id)).value.au;
+  const [binding] = Object.values(currentGovernance.bindings);
+  check('U-123: the actual governance route records a same-principal appointment without granting Work authority',
+    appointed.status === 'succeeded' && appointed.organization_id === a.id &&
+    currentGovernance.members[binding.member_id].principal_id === sessionA.principal_id &&
+    binding.duty === '保留治理决定与原始依据' && Object.keys(currentGovernance.mandates).length === 0 &&
+    governancePosts().length === 6);
+
+  async function seedLocalRecord(id, kind, data, baseVersion) {
+    const response = await requestJSON(page, governancePath, {
+      id, organization_id: a.id, base_version: baseVersion, kind, data,
+    });
+    assert.equal(response.status, 200, kind);
+    assert.equal(response.value.receipt.status, 'succeeded', kind);
+    return response.value.receipt;
+  }
+  const localWorkId = 'u123-local-record', mandateId = 'u123-local-authorization';
+  const workFixture = await seedLocalRecord('u123-seed-record', 'create_work', {
+    work_id: localWorkId, title: '受控治理记录', instruction: '记下本地治理决定', responsible_binding_id: binding.id,
+  }, currentGovernance.version);
+  await seedLocalRecord('u123-seed-authorization', 'grant_mandate', {
+    work_id: localWorkId, mandate_id: mandateId, binding_id: binding.id,
+    parent_id: null, actions: ['record_memory'], can_delegate: false,
+  }, workFixture.version);
+  await page.reload();
+  await opened(page, a.id, a.name, 'governance', '治理与成员');
+  const mandate = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: '受控治理记录 · 治理记录员', exact: true }) });
+  const revoke = mandate.getByRole('button', { name: '撤销授权', exact: true });
+  await revoke.click();
+  assert.equal(await governanceDialog.locator('select[name="mandate_id"]').inputValue(), mandateId);
+  await governanceDialog.getByLabel('决定依据').fill('结束这项有限授权');
+  await governanceDialog.getByRole('button', { name: '预览影响' }).click();
+  await confirmGovernance.waitFor();
+  currentGovernance = (await requestJSON(page, '/api/v1/aus/' + a.id)).value.au;
+  check('U-123: revocation preview leaves the original authorization in effect and makes no write',
+    currentGovernance.mandates[mandateId].active && governancePosts().length === 8);
+  await confirmGovernance.click();
+  await governanceDialog.getByRole('button', { name: '完成，返回工作台' }).click();
+  await mandate.getByText(/已撤销/).waitFor();
+  const revoked = (await requestJSON(page, '/api/v1/aus/' + a.id)).value.au;
+  check('U-123: the selected authorization is revoked and its original record remains',
+    revoked.mandates[mandateId].active === false && revoked.mandates[mandateId].version === 2 &&
+    revoked.work[localWorkId].responsible_binding_id === binding.id &&
+    await revoke.count() === 0 && governancePosts().length === 9);
+
+  await page.getByRole('button', { name: '退出治理', exact: true }).click();
+  await governanceDialog.getByLabel('决定依据').fill('由原治理主体记录退出');
+  await governanceDialog.getByRole('button', { name: '预览影响' }).click();
+  await confirmGovernance.click();
+  await governanceDialog.getByRole('button', { name: '完成，返回工作台' }).click();
+  await page.getByText(/治理已退出 · 政策版本/).waitFor();
+  const exited = await requestJSON(page, '/api/v1/aus/' + a.id);
+  check('U-123: committed exit retains the original governance root and responsibility records',
+    exited.value.governance_status === 'exited' &&
+    exited.value.au.governance_root.governor_principal_id === sessionA.principal_id &&
+    exited.value.au.bindings[binding.id].member_id === binding.member_id && governancePosts().length === 10);
+  await gotoAU(page, a);
   stage = 'storage-fault-injection';
   const storageContext = await browser.newContext({ storageState: { cookies: await context.cookies(), origins: [] } });
   await storageContext.addInitScript(() => {
@@ -507,10 +653,10 @@ async function delayRead(page, auId) {
   const finalSession = await readSession(page);
   check('E01-E04: exactly the original owner A/B and isolated legacy record remain, with no substitute or duplicate AU',
     finalSession.organizations.length === 3 && [legacy.id, a.id, b.id].every(id => finalSession.organizations.some(item => item.id === id)));
-  check('E01-E04: only four explicitly declared fixture creates ran; navigation/recovery dispatched no command',
-    commands().length === 4 && commands().every(item => item.expectedFixture) &&
+  check('E01-E04/U-123: only the four fixture creates and ten checked governance requests ran',
+    commands().length === 4 && commands().every(item => item.expectedFixture) && governancePosts().length === 10 &&
     !requests.some(item => item.method !== 'GET' && item.method !== 'HEAD' && item.path.startsWith('/api/') &&
-      item.path !== '/api/commands' && !item.path.startsWith('/api/auth/')));
+      item.path !== '/api/commands' && item.path !== governancePath && !item.path.startsWith('/api/auth/')));
   check('E01-E04: no V1 route reads a legacy snapshot/artifact/workspace or dispatches model/work execution',
     !requests.some(item => ['/api/snapshot', '/api/artifact', '/api/gateways', '/api/connections', '/api/model-settings'].includes(item.path)) &&
     !requests.some(item => /\/api\/v1\/(models|work)\/commands/.test(item.path)));
@@ -528,7 +674,7 @@ async function delayRead(page, auId) {
     task: 'U-125', startedAt, finishedAt: new Date().toISOString(), controlled: true,
     realProviderCalls: 0, fixtureCreates: commands().length, versions, buildHash, checks, requests,
     injectedFaults: ['browser offline', 'AU 403', 'delayed AU read', 'session principal/service/401',
-      'directory removal', 'preference storage unavailable'],
+      'directory removal', 'preference storage unavailable', 'lost governance response after Core adoption'],
     limits: ['Prepared AU entry only; U-126 creation form and original-request uncertainty are separate.',
       'Work automatic intent remains a separate gate; missing result links reject fallback. U122 valid result reading is verified separately.',
       'No real provider, real resource grant, deployment, screen-reader or physical-device testing.'],
